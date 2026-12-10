@@ -1,11 +1,12 @@
 name: 每日股票分析
 
 on:
-  # 定时触发 - 每天北京时间 18:07 (UTC 10:07)
+  # 定时触发 - 每天北京时间 18:08 (UTC 10:08)
   schedule:
-    - cron: '7 10 * * 1-5'     # 周一到周五，UTC 10:07 = 北京时间 18:07
+    - cron: '8 10 * * 1-5'     # 周一到周五，UTC 10:08 = 北京时间 18:08
     # 2026-12-03 touch to re-register schedule (no functional change)
     # 2026-12-07 fork owner 改动 cron 行：以 fork owner 身份重新注册定时调度（此前 cron 行最后由上游作者改动，疑似调度 actor 未转移导致定时丢跑）；同时避开整点拥堵
+    # 2026-12-10 在 Actions 已重新启用状态下再次改动 cron 行：上次改动（374d1ac）提交时 Actions 正被禁用，工作流记录的 updated_at 未被推动、调度未注册，本次重注册定时调度
   
   # 手动触发
   workflow_dispatch:
