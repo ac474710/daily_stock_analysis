@@ -2238,7 +2238,7 @@ class Config:
             futu_opend_host=os.getenv('FUTU_OPEND_HOST') or None,
             futu_opend_port=parse_env_int(os.getenv('FUTU_OPEND_PORT'), 11111, field_name='FUTU_OPEND_PORT', minimum=1, maximum=65535),
             futu_hk_realtime_source_priority=os.getenv('FUTU_HK_REALTIME_SOURCE_PRIORITY', 'futu,longbridge,akshare,yfinance'),
-            mx_apikey=os.getenv('MX_APIKEY') or None,
+            mx_apikey=os.getenv('MX_APIKEY') or os.getenv('DFCFMX_APIKEY') or None,
             mx_priority=parse_env_int(os.getenv('MX_PRIORITY'), 6, field_name='MX_PRIORITY', minimum=0),
             hithink_finance_api_key=os.getenv('HITHINK_FINANCE_API_KEY') or None,
             hithink_priority=parse_env_int(os.getenv('HITHINK_PRIORITY'), 0, field_name='HITHINK_PRIORITY', minimum=0),
