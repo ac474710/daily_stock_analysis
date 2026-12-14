@@ -1284,6 +1284,8 @@ class Config:
     futu_hk_realtime_source_priority: str = "futu,longbridge,akshare,yfinance"
     mx_apikey: Optional[str] = None
     mx_priority: int = 6
+    hithink_finance_api_key: Optional[str] = None
+    hithink_priority: int = 0
     finnhub_api_key: Optional[str] = None
     alphavantage_api_key: Optional[str] = None
     longbridge_app_key: Optional[str] = None
@@ -2238,6 +2240,8 @@ class Config:
             futu_hk_realtime_source_priority=os.getenv('FUTU_HK_REALTIME_SOURCE_PRIORITY', 'futu,longbridge,akshare,yfinance'),
             mx_apikey=os.getenv('MX_APIKEY') or None,
             mx_priority=parse_env_int(os.getenv('MX_PRIORITY'), 6, field_name='MX_PRIORITY', minimum=0),
+            hithink_finance_api_key=os.getenv('HITHINK_FINANCE_API_KEY') or None,
+            hithink_priority=parse_env_int(os.getenv('HITHINK_PRIORITY'), 0, field_name='HITHINK_PRIORITY', minimum=0),
             finnhub_api_key=os.getenv('FINNHUB_API_KEY') or None,
             alphavantage_api_key=os.getenv('ALPHAVANTAGE_API_KEY') or None,
             longbridge_app_key=os.getenv('LONGBRIDGE_APP_KEY') or None,
@@ -3582,9 +3586,11 @@ class Config:
             # User explicitly set priority, respect it
             return explicit
 
+        hithink = 'hithink,' if os.getenv('HITHINK_FINANCE_API_KEY', '').strip() else ''
+
         if os.getenv('TICKPLUS_API_KEY', '').strip():
             tushare = 'tushare,' if os.getenv('TUSHARE_TOKEN', '').strip() else ''
-            return f'tickplus,{tushare}{default_priority}'
+            return f'{hithink}tickplus,{tushare}{default_priority}'
 
         tushare_token = os.getenv('TUSHARE_TOKEN', '').strip()
         if tushare_token:
@@ -3592,11 +3598,14 @@ class Config:
             # Prepend tushare so the paid source is tried first
             import logging
             logger = logging.getLogger(__name__)
-            resolved = f'tushare,{default_priority}'
+            resolved = f'{hithink}tushare,{default_priority}'
             logger.info(
                 f"TUSHARE_TOKEN detected, auto-injecting tushare into realtime priority: {resolved}"
             )
             return resolved
+
+        if hithink:
+            return f'{hithink}{default_priority}'
 
         return default_priority
 
