@@ -1283,7 +1283,7 @@ class Config:
     futu_opend_port: int = 11111
     futu_hk_realtime_source_priority: str = "futu,longbridge,akshare,yfinance"
     mx_apikey: Optional[str] = None
-    mx_priority: int = 6
+    mx_priority: int = 0  # 妙想日线/实时优先（A股日线同花顺在前，见 base.py 市场路由）
     hithink_finance_api_key: Optional[str] = None
     hithink_priority: int = 0
     finnhub_api_key: Optional[str] = None
@@ -1606,7 +1606,7 @@ class Config:
     
     # === 系统配置 ===
     max_workers: int = 3  # 低并发防封禁
-    per_stock_timeout_seconds: int = 300  # 单股超时隔离上限（秒，0 表示不限时）
+    per_stock_timeout_seconds: int = 600  # 单股超时隔离上限（秒，0 表示不限时；智谱晚高峰限流时 300 秒不够）
     debug: bool = False
     http_proxy: Optional[str] = None  # HTTP 代理 (例如: http://127.0.0.1:10809)
     https_proxy: Optional[str] = None # HTTPS 代理
@@ -2239,7 +2239,7 @@ class Config:
             futu_opend_port=parse_env_int(os.getenv('FUTU_OPEND_PORT'), 11111, field_name='FUTU_OPEND_PORT', minimum=1, maximum=65535),
             futu_hk_realtime_source_priority=os.getenv('FUTU_HK_REALTIME_SOURCE_PRIORITY', 'futu,longbridge,akshare,yfinance'),
             mx_apikey=os.getenv('MX_APIKEY') or os.getenv('DFCFMX_APIKEY') or None,
-            mx_priority=parse_env_int(os.getenv('MX_PRIORITY'), 6, field_name='MX_PRIORITY', minimum=0),
+            mx_priority=parse_env_int(os.getenv('MX_PRIORITY'), 0, field_name='MX_PRIORITY', minimum=0),
             hithink_finance_api_key=os.getenv('HITHINK_FINANCE_API_KEY') or None,
             hithink_priority=parse_env_int(os.getenv('HITHINK_PRIORITY'), 0, field_name='HITHINK_PRIORITY', minimum=0),
             finnhub_api_key=os.getenv('FINNHUB_API_KEY') or None,
@@ -2642,7 +2642,7 @@ class Config:
             max_workers=parse_env_int(os.getenv('MAX_WORKERS'), 3, field_name='MAX_WORKERS', minimum=1),
             per_stock_timeout_seconds=parse_env_int(
                 os.getenv('PER_STOCK_TIMEOUT_SECONDS'),
-                300,
+                600,
                 field_name='PER_STOCK_TIMEOUT_SECONDS',
                 minimum=0,
             ),
