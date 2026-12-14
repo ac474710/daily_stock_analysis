@@ -30,6 +30,9 @@ class LimitPool:
 
 
 def fetch_limit_pool(kind: str, trade_date: date, *, corroborate_for: date | None = None) -> LimitPool:
+    """Eastmoney limit pools removed; always unavailable (callers degrade)."""
+    raise LimitPoolUnavailable("eastmoney limit pool removed")
+    # --- unreachable legacy implementation kept for reference ---
     """Read a full pool, with an optional historical response used for corroboration only."""
     endpoint, order, board_field, capacity = _POOLS[kind]
     day = trade_date.strftime("%Y%m%d")
