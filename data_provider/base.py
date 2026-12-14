@@ -666,8 +666,8 @@ class DataFetcherManager:
         "TickPlusFetcher": {"cn"},
         "TickFlowFetcher": {"cn"},
         "HithinkFetcher": {"cn"},
-        # 妙想为垂直补充数据源（资金流/筹码分布），不提供日线行情
-        "MiaoxiangFetcher": set(),
+        # 妙想（东财官方 Skills）：A股/港股/美股日线+快照优先源
+        "MiaoxiangFetcher": {"cn", "hk", "us"},
         "PytdxFetcher": {"cn"},
         "BaostockFetcher": {"cn"},
         "YfinanceFetcher": {"cn", "hk", "us", "jp", "kr", "tw", "au"},
@@ -1914,15 +1914,14 @@ class DataFetcherManager:
         if not isinstance(mx_apikey, str):
             mx_apikey = ""
         mx_apikey = mx_apikey.strip()
+        miaoxiang_fetcher = None
         if mx_apikey:  # 妙想为东财官方 Skills 接口，与被移除的东财被爬网页接口不同，保留
             from .miaoxiang_fetcher import MiaoxiangFetcher
 
-            optional_fetchers.append(
-                MiaoxiangFetcher(
+            miaoxiang_fetcher = MiaoxiangFetcher(
                     api_key=mx_apikey,
-                    priority=getattr(config, "mx_priority", 6),
+                    priority=getattr(config, "mx_priority", 0),
                 )
-            )
         else:
             logger.debug("[data source init] skip MiaoxiangFetcher because MX_APIKEY is not configured")
 
@@ -1970,6 +1969,7 @@ class DataFetcherManager:
         with self._fetchers_lock:
             tickplus_key = (getattr(config, "tickplus_api_key", None) or "").strip()
             self._fetchers = [
+                *([miaoxiang_fetcher] if miaoxiang_fetcher is not None else []),
                 *([hithink_fetcher] if hithink_fetcher is not None else []),
                 *([TickPlusFetcher(tickplus_key, getattr(config, "tickplus_priority", 0))] if tickplus_key else []),
                 akshare,
@@ -2602,6 +2602,17 @@ class DataFetcherManager:
         is_jp = (not is_us) and (not is_hk) and _is_jp_market(stock_code)
         is_kr = (not is_us) and (not is_hk) and _is_kr_market(stock_code)
         is_tw = (not is_us) and (not is_hk) and _is_tw_market(stock_code)
+
+        # 妙想（东财官方 Skills）优先：A股/港股/美股快照，失败降级原有链
+        if not (is_jp or is_kr or is_tw or is_suffix_market_symbol(stock_code, "au")) and \
+                self._get_fetcher_by_name("MiaoxiangFetcher", capability="realtime_quote") is not None:
+            mx_quote = self._try_fetcher_quote(stock_code, "MiaoxiangFetcher", **target_kwargs)
+            if mx_quote is not None:
+                logger.info(f"[realtime quote] {stock_code} fetched (source: MiaoxiangFetcher)")
+                return self._enrich_realtime_quote(
+                    mx_quote,
+                    realtime_cache_ttl=getattr(config, "realtime_cache_ttl", None),
+                )
 
         is_au = is_suffix_market_symbol(stock_code, "au")
         if is_jp or is_kr or is_tw or is_au:
