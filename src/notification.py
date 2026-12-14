@@ -2229,6 +2229,9 @@ class NotificationService(
         "stooq": {"zh": "Stooq", "en": "Stooq"},
         "longbridge": {"zh": "长桥", "en": "Longbridge"},
         "fallback": {"zh": "降级兜底", "en": "Fallback"},
+        "hithink": {"zh": "同花顺", "en": "Hithink"},
+        "tickflow": {"zh": "TickFlow", "en": "TickFlow"},
+        "tickplus": {"zh": "TickPlus", "en": "TickPlus"},
     }
 
     def _get_source_display_name(self, source: Any, language: Optional[str]) -> str:
