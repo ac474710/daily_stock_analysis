@@ -891,14 +891,14 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
     },
     "MX_PRIORITY": {
         "title": "MiaoXiang Data Source Priority",
-        "description": "Priority for the MiaoxiangFetcher supplementary data source. Lower numbers are tried earlier. The fetcher never participates in daily K-line fetching.",
+        "description": "Priority for the MiaoxiangFetcher data source. Lower numbers are tried earlier. Default 0: US/HK daily K-line and realtime first; CN daily puts Hithink first (market routing in base.py).",
         "category": "data_source",
         "data_type": "integer",
         "ui_control": "number",
         "is_sensitive": False,
         "is_required": False,
         "is_editable": True,
-        "default_value": "6",
+        "default_value": "0",
         "options": [],
         "validation": {"min": 0, "max": 99},
         "display_order": 24,
@@ -4978,7 +4978,7 @@ _FIELD_HELP_METADATA: Dict[str, Dict[str, Any]] = {
     },
     "MX_PRIORITY": {
         "help_key": "settings.data_source.MX_PRIORITY",
-        "examples": ["MX_PRIORITY=6"],
+        "examples": ["MX_PRIORITY=0"],
         "docs": _DOC_FULL_GUIDE_DATA_SOURCE,
     },
     "TICKFLOW_KLINE_ADJUST": {
