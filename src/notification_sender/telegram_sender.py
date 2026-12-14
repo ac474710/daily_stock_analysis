@@ -13,7 +13,7 @@ import time
 import re
 
 from src.config import Config
-from src.notification_sender.table_image import process_telegram_tables
+from src.notification_sender.table_image import split_telegram_segments
 from src.formatters import (
     _custom_unit_to_index,
     escape_telegram_non_link_markdown_chars,
@@ -96,43 +96,82 @@ class TelegramSender:
                 logger.warning("Telegram message content is empty, skipping")
                 return False
 
-            # Telegram 不渲染 Markdown 表格：宽表（如当日行情）转图片先发，
-            # 窄表转键值对文本，正文其余格式不变。
+            # Telegram 不渲染 Markdown 表格，且单条消息无法图文混排：
+            # 按宽表位置切分，表前文字 -> 表格图片 -> 表后文字，
+            # 严格按原文顺序逐条发送，表格回到段落中应在的位置。
+            # 窄表已转键值对留在正文内；图片发送失败则该表降级
+            # 为键值对文本原位发送，不整轮失败。
             try:
-                sanitized_content, table_images = process_telegram_tables(sanitized_content)
+                segments = split_telegram_segments(sanitized_content)
             except Exception as exc:  # noqa: BLE001 - table handling is best-effort
                 logger.warning("Telegram table processing failed, sending raw: %s", exc)
-                table_images = []
-            for caption, png_bytes in table_images:
-                self._send_telegram_photo(png_bytes, caption=caption)
+                segments = [("text", sanitized_content)]
 
-            telegram_content = self._convert_to_telegram_markdown(sanitized_content)
-
-            if utf16_len(telegram_content) <= max_length:
-                # 单条消息发送
-                return self._send_telegram_message(
-                    api_url,
-                    chat_id,
-                    sanitized_content,
-                    message_thread_id,
-                    timeout_seconds=timeout_seconds,
-                )
-            else:
-                # 按 Markdown 转义后的最终 payload 分段，避免转义字符使请求超限
-                return self._send_telegram_chunked(
-                    api_url,
-                    chat_id,
-                    telegram_content,
-                    max_length,
-                    message_thread_id,
-                    timeout_seconds=timeout_seconds,
-                )
+            all_success = True
+            for kind, payload in segments:
+                if kind == "image":
+                    caption, png_bytes, fallback_text = payload
+                    if not self._send_telegram_photo(
+                        png_bytes,
+                        caption=caption,
+                        chat_id=chat_id,
+                        message_thread_id=message_thread_id,
+                    ):
+                        logger.warning(
+                            "Telegram table image failed, sending fallback text in place"
+                        )
+                        if not self._send_text_block(
+                            api_url, chat_id, fallback_text,
+                            message_thread_id, max_length,
+                            timeout_seconds=timeout_seconds,
+                        ):
+                            all_success = False
+                else:
+                    if not self._send_text_block(
+                        api_url, chat_id, payload,
+                        message_thread_id, max_length,
+                        timeout_seconds=timeout_seconds,
+                    ):
+                        all_success = False
+            return all_success
 
         except Exception as e:
             logger.error(f"Failed to send Telegram message: {e}")
             import traceback
             logger.debug(traceback.format_exc())
             return False
+
+    def _send_text_block(
+        self,
+        api_url: str,
+        chat_id: str,
+        text: str,
+        message_thread_id: Optional[str],
+        max_length: int,
+        *,
+        timeout_seconds: Optional[float] = None,
+    ) -> bool:
+        """发送一段文字：走原有 Markdown 转换与 4096 分片逻辑。"""
+        if not text.strip():
+            return True
+        telegram_content = self._convert_to_telegram_markdown(text)
+        if utf16_len(telegram_content) <= max_length:
+            return self._send_telegram_message(
+                api_url,
+                chat_id,
+                text,
+                message_thread_id,
+                timeout_seconds=timeout_seconds,
+            )
+        # 按 Markdown 转义后的最终 payload 分段，避免转义字符使请求超限
+        return self._send_telegram_chunked(
+            api_url,
+            chat_id,
+            telegram_content,
+            max_length,
+            message_thread_id,
+            timeout_seconds=timeout_seconds,
+        )
 
     def _send_telegram_message(
         self,
@@ -374,13 +413,20 @@ class TelegramSender:
 
         return all_success
 
-    def _send_telegram_photo(self, image_bytes: bytes, caption: Optional[str] = None) -> bool:
+    def _send_telegram_photo(
+        self,
+        image_bytes: bytes,
+        caption: Optional[str] = None,
+        chat_id: Optional[str] = None,
+        message_thread_id: Optional[str] = None,
+    ) -> bool:
         """Send image via Telegram sendPhoto API (Issue #289)."""
         if not self._is_telegram_configured():
             return False
         bot_token = self._telegram_config['bot_token']
-        chat_id = self._telegram_config['chat_id']
-        message_thread_id = self._telegram_config.get('message_thread_id')
+        chat_id = chat_id if chat_id is not None else self._telegram_config['chat_id']
+        if message_thread_id is None:
+            message_thread_id = self._telegram_config.get('message_thread_id')
         api_url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
         try:
             data = {"chat_id": chat_id}
