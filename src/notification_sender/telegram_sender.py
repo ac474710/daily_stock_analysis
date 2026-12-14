@@ -13,6 +13,7 @@ import time
 import re
 
 from src.config import Config
+from src.notification_sender.table_image import process_telegram_tables
 from src.formatters import (
     _custom_unit_to_index,
     escape_telegram_non_link_markdown_chars,
@@ -94,6 +95,16 @@ class TelegramSender:
             if not sanitized_content:
                 logger.warning("Telegram message content is empty, skipping")
                 return False
+
+            # Telegram 不渲染 Markdown 表格：宽表（如当日行情）转图片先发，
+            # 窄表转键值对文本，正文其余格式不变。
+            try:
+                sanitized_content, table_images = process_telegram_tables(sanitized_content)
+            except Exception as exc:  # noqa: BLE001 - table handling is best-effort
+                logger.warning("Telegram table processing failed, sending raw: %s", exc)
+                table_images = []
+            for caption, png_bytes in table_images:
+                self._send_telegram_photo(png_bytes, caption=caption)
 
             telegram_content = self._convert_to_telegram_markdown(sanitized_content)
 
@@ -363,7 +374,7 @@ class TelegramSender:
 
         return all_success
 
-    def _send_telegram_photo(self, image_bytes: bytes) -> bool:
+    def _send_telegram_photo(self, image_bytes: bytes, caption: Optional[str] = None) -> bool:
         """Send image via Telegram sendPhoto API (Issue #289)."""
         if not self._is_telegram_configured():
             return False
@@ -373,6 +384,8 @@ class TelegramSender:
         api_url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
         try:
             data = {"chat_id": chat_id}
+            if caption:
+                data["caption"] = caption[:1024]
             if message_thread_id:
                 data['message_thread_id'] = message_thread_id
             files = {"photo": ("report.png", image_bytes, "image/png")}
