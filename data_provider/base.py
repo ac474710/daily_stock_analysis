@@ -1914,7 +1914,7 @@ class DataFetcherManager:
         if not isinstance(mx_apikey, str):
             mx_apikey = ""
         mx_apikey = mx_apikey.strip()
-        if False and mx_apikey:  # 东方财富妙想接口已移除，不再注册（MX_APIKEY 配置失效）
+        if mx_apikey:  # 妙想为东财官方 Skills 接口，与被移除的东财被爬网页接口不同，保留
             from .miaoxiang_fetcher import MiaoxiangFetcher
 
             optional_fetchers.append(
