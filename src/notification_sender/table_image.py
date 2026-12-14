@@ -5,7 +5,8 @@ Telegram Markdown 表格处理。
 Telegram Bot API 不支持 Markdown 表格渲染，原始 |---| 会原样显示。
 本模块在发送前处理报告中的 Markdown 表格：
 - 宽表（>=5 列，如 10 列的「当日行情」）：渲染成表格图片（PNG），
-  由调用方通过 sendPhoto 发出，正文原位留一行占位说明；
+  由调用方按原文顺序分段发送（表前文字 -> 图片 -> 表后文字），
+  表格回到段落中应在的位置，不留占位文字；
 - 窄表（<=4 列）：转成逐行键值对文本，手机上易读。
 
 图片渲染用 Pillow。中文字体解析顺序：
@@ -299,43 +300,78 @@ def process_telegram_tables(
     text: str,
 ) -> Tuple[str, List[Tuple[str, bytes]]]:
     """
-    处理正文中的 Markdown 表格。
+    兼容旧接口：返回 (正文, [(图片说明, PNG 字节), ...])。
 
-    Returns:
-        (处理后的正文, [(图片说明, PNG 字节), ...])
-        宽表渲染为图片并在正文原位留占位行；窄表转键值对文本。
+    新发送路径请用 split_telegram_segments 按原文顺序分段发送；
+    本函数仅供仍需「正文+图片列表」的调用方，正文里宽表位置
+    放键值对降级文本，不再留占位说明。
+    """
+    segments = split_telegram_segments(text)
+    parts: List[str] = []
+    images: List[Tuple[str, bytes]] = []
+    for kind, payload in segments:
+        if kind == "image":
+            caption, png, fallback = payload
+            images.append((caption, png))
+            parts.append(fallback)
+        else:
+            parts.append(payload)
+    return "\n\n".join(parts), images
+
+
+# ---------------------------------------------------------------------------
+# 分段切分入口（表格图片回到原文位置）
+# ---------------------------------------------------------------------------
+
+# segment 形如 ("text", 正文) 或 ("image", (说明, PNG字节, 降级文本))
+TelegramSegment = Tuple[str, object]
+
+
+def split_telegram_segments(text: str) -> List[TelegramSegment]:
+    """
+    按宽表出现位置把正文切成有序分段，供调用方逐条顺序发送：
+    表前文字 -> 表格图片 -> 表后文字，多张表依次切分，
+    表格回到段落中应在的位置，不留占位文字。
+
+    窄表转键值对文本留在正文内；宽表渲染失败时降级为键值对
+    文本原位留在正文内。image 分段携带降级文本，调用方
+    sendPhoto 失败时把降级文本原位发为文字，不整轮失败。
     """
     lines = text.split("\n")
-    out: List[str] = []
-    images: List[Tuple[str, bytes]] = []
+    segments: List[TelegramSegment] = []
+    buf: List[str] = []
     last_stock_heading = ""
     last_heading = ""
     i = 0
     in_code_block = False
 
+    def flush_text() -> None:
+        chunk = "\n".join(buf).strip("\n")
+        buf.clear()
+        if chunk.strip():
+            segments.append(("text", chunk))
+
     while i < len(lines):
         line = lines[i]
         if line.strip().startswith("```"):
             in_code_block = not in_code_block
-            out.append(line)
+            buf.append(line)
             i += 1
             continue
         if in_code_block:
-            out.append(line)
+            buf.append(line)
             i += 1
             continue
 
         heading = _HEADING_RE.match(line.strip())
         if heading:
             last_heading = _clean_cell(heading.group(1))
-            # 个股标题形如 "🟢 泸州老窖 (000568)"，用作图片说明
             if re.search(r"\([A-Za-z0-9.]{2,}\)\s*$", last_heading):
                 last_stock_heading = last_heading
-            out.append(line)
+            buf.append(line)
             i += 1
             continue
 
-        # 表格：表头行 + 分隔行 + 数据行
         if (
             _is_table_row(line)
             and i + 1 < len(lines)
@@ -352,18 +388,20 @@ def process_telegram_tables(
                 title = last_stock_heading or last_heading
                 if last_heading and last_stock_heading and last_heading not in title:
                     title = f"{last_stock_heading} · {last_heading}"
+                fallback = _wide_table_to_pre(headers, rows)
                 png = render_table_png(headers, rows, title=title)
                 if png:
-                    images.append((title, png))
-                    out.append("（表格见上方图片）")
+                    flush_text()
+                    segments.append(("image", (title, png, fallback)))
                 else:
-                    out.append(_wide_table_to_pre(headers, rows))
+                    buf.append(fallback)
             else:
-                out.append(_small_table_to_text(headers, rows))
+                buf.append(_small_table_to_text(headers, rows))
             i = j
             continue
 
-        out.append(line)
+        buf.append(line)
         i += 1
 
-    return "\n".join(out), images
+    flush_text()
+    return segments
