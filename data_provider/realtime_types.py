@@ -101,6 +101,7 @@ class RealtimeSource(Enum):
     TICKPLUS = "tickplus"           # TickPlus
     TICKFLOW = "tickflow"           # TickFlow
     HITHINK = "hithink"             # 同花顺 Financial-API
+    MIAOXIANG = "miaoxiang"         # 东方财富妙想 Skills（官方接口）
     TENCENT = "tencent"             # 腾讯直连
     SINA = "sina"                   # 新浪直连
     STOOQ = "stooq"                 # Stooq 美股兜底
