@@ -2,8 +2,11 @@
 妙想(MiaoXiang)金融数据源 — 东方财富妙想 Skills MX_API 封装
 
 定位：
-    补齐公开行情接口不稳定时的垂直数据块（个股资金流 / 筹码分布），
-    不参与日线 K 线主链路（`_DAILY_MARKET_FETCHER_SUPPORT` 中支持市场为空集）。
+    东财官方妙想 Skills 接口，覆盖 A股/港股/美股。配置 key 后作为
+    优先数据源：日线历史 + 实时行情快照 + 个股资金流 / 筹码分布，
+    失败自动降级到同花顺/腾讯/新浪/yfinance 等现有源。
+    每日额度 150 次：每只股票日线 1 次 + 快照 1 次 + 资金/筹码各 1 次，
+    6 只约 24 次/天，留足余量。
 
 数据来源：
     妙想量化 API（MX_API），自然语言查询返回结构化表格：
@@ -31,7 +34,7 @@ from .base import (
     _is_non_cn_request,
     normalize_stock_code,
 )
-from .realtime_types import ChipDistribution
+from .realtime_types import ChipDistribution, RealtimeSource, UnifiedRealtimeQuote
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +95,7 @@ class MiaoxiangFetcher(BaseFetcher):
     name = "MiaoxiangFetcher"
     # 声明该补充源可服务的资金流市场；探测与预算分配据此判断,
     # 避免把仅支持其他市场的同名方法实现(如 FutuFetcher 仅港股)误判为本市场补充源
-    capital_flow_markets = {"cn"}
+    capital_flow_markets = {"cn", "hk", "us"}
     # Admission is shared by chip/flow queries and by fresh manager instances.
     # Never queue another quota-consuming request behind an abandoned worker.
     _request_lock = threading.Lock()
@@ -100,7 +103,7 @@ class MiaoxiangFetcher(BaseFetcher):
     def __init__(
         self,
         api_key: str = "",
-        priority: int = 6,
+        priority: int = 0,
         timeout: int = 10,
         base_url: str = MX_API_BASE_URL,
         cache_ttl: float = MX_CACHE_TTL_SECONDS,
@@ -115,8 +118,7 @@ class MiaoxiangFetcher(BaseFetcher):
         self._last_request_ts = 0.0
 
     def is_available_for_request(self, capability: str = "") -> bool:
-        """Keep this supplement-only provider out of every daily-data route."""
-        return capability != "daily_data"
+        return bool(self.api_key)
 
     # ------------------------------------------------------------------
     # MX_API 客户端
@@ -330,13 +332,13 @@ class MiaoxiangFetcher(BaseFetcher):
             "errors": [],
         }
         stock_code = normalize_stock_code(stock_code)
-        if _is_non_cn_request(stock_code) or _is_etf_code(stock_code):
+        if _is_etf_code(stock_code):
             return result
 
         try:
             tables = self._query_tables(
                 f"flow:{stock_code}",
-                f"{stock_code} 近10日每日主力净流入资金",
+                f"{self._query_code(stock_code)} 近10日每日主力净流入资金",
             )
         except DataFetchError as exc:
             result["errors"].append(f"miaoxiang: {exc}")
@@ -390,11 +392,154 @@ class MiaoxiangFetcher(BaseFetcher):
         return result
 
     # ------------------------------------------------------------------
-    # 日线主链路：显式不支持（快速失败，避免占用降级链时间）
+    # 代码格式 / 字段解析工具
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _query_code(stock_code: str) -> str:
+        """自然语言查询用的代码：港股 09926.HK，美股原样，A股 6 位数字。"""
+        code = normalize_stock_code(stock_code)
+        if code.upper().startswith("HK") and code[2:].isdigit():
+            return f"{code[2:].zfill(5)}.HK"
+        return code
+
+    @staticmethod
+    def _pick(row: Dict[str, str], keywords: List[str]) -> Optional[str]:
+        for key, value in row.items():
+            if key == "_date":
+                continue
+            if any(kw in key for kw in keywords):
+                return value
+        return None
+
+    @staticmethod
+    def _parse_volume(value: Optional[str], label_hint: str = "") -> Optional[float]:
+        """成交量转股：识别 万/亿 缩放与「手」单位（1 手=100 股）。"""
+        if value is None:
+            return None
+        s = str(value).strip().replace(",", "")
+        num = _parse_number(s)
+        if num is None:
+            return None
+        if "亿" in s:
+            num *= 1e8
+        elif "万" in s:
+            num *= 1e4
+        if "手" in s or "手" in label_hint:
+            num *= 100
+        return num
+
+    # ------------------------------------------------------------------
+    # 实时行情快照（A股/港股/美股优先源）
+    # ------------------------------------------------------------------
+
+    def get_realtime_quote(self, stock_code: str) -> Optional[UnifiedRealtimeQuote]:
+        code = normalize_stock_code(stock_code)
+        if _is_etf_code(code):
+            return None
+        tables = self._query_tables(
+            f"quote:{code}",
+            f"{self._query_code(code)} 最新价 涨跌幅 涨跌额 开盘价 最高价 最低价 "
+            "昨收价 成交量 成交额 换手率 量比",
+        )
+        target = self._find_table_by_label_score(
+            tables,
+            required_keyword="最新价",
+            wanted_keywords=["涨跌幅", "开盘价", "最高价", "成交量", "换手率"],
+        )
+        if target is None:
+            target = self._find_table_by_label(tables, "收盘价")
+        if target is None:
+            raise DataFetchError("妙想 API 实时行情返回缺少可用表格")
+        rows = self._table_rows(target)
+        if not rows:
+            raise DataFetchError("妙想 API 实时行情表格为空")
+        row = rows[0]
+        price = _parse_number(self._pick(row, ["最新价", "收盘价", "现价"]))
+        if price is None or price <= 0:
+            raise DataFetchError(f"妙想 API 实时行情最新价无效: {row}")
+        quote = UnifiedRealtimeQuote(
+            code=code,
+            name=str(self._pick(row, ["股票简称", "证券简称", "名称"]) or ""),
+            source=RealtimeSource.MIAOXIANG,
+            price=price,
+            change_pct=_parse_number(self._pick(row, ["涨跌幅"])),
+            change_amount=_parse_number(self._pick(row, ["涨跌额"])),
+            open_price=_parse_number(self._pick(row, ["开盘价"])),
+            high=_parse_number(self._pick(row, ["最高价"])),
+            low=_parse_number(self._pick(row, ["最低价"])),
+            pre_close=_parse_number(self._pick(row, ["昨收价", "前收盘价"])),
+            volume=(lambda v: int(v) if v is not None else None)(
+                self._parse_volume(self._pick(row, ["成交量"]))
+            ),
+            amount=_parse_money_yuan(self._pick(row, ["成交额"])),
+            turnover_rate=_parse_number(self._pick(row, ["换手率"])),
+            volume_ratio=_parse_number(self._pick(row, ["量比"])),
+        )
+        logger.info(f"[MiaoxiangFetcher] {code} realtime quote: price={price}")
+        return quote
+
+    # ------------------------------------------------------------------
+    # 日线历史（自然语言查询，字段/天数不达标则抛错降级）
     # ------------------------------------------------------------------
 
     def _fetch_raw_data(self, stock_code: str, start_date: str, end_date: str) -> pd.DataFrame:
-        raise DataFetchError("MiaoxiangFetcher 不提供日线行情数据（专用补充数据源）")
+        code = normalize_stock_code(stock_code)
+        tables = self._query_tables(
+            f"daily:{code}:{end_date}",
+            f"{self._query_code(code)} 最近60个交易日每日开盘价 收盘价 最高价 "
+            "最低价 成交量 成交额 涨跌幅",
+        )
+        target = self._find_table_by_label(tables, "收盘价")
+        if target is None:
+            raise DataFetchError("妙想 API 日线返回缺少收盘价表格")
+        rows = self._table_rows(target)
+        records = []
+        for row in rows:
+            date_text = str(row.get("_date", "")).strip()
+            m = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", date_text)
+            if not m:
+                continue
+            close = _parse_number(self._pick(row, ["收盘价"]))
+            if close is None or close <= 0:
+                continue
+            records.append(
+                {
+                    "date": f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}",
+                    "open": _parse_number(self._pick(row, ["开盘价"])),
+                    "high": _parse_number(self._pick(row, ["最高价"])),
+                    "low": _parse_number(self._pick(row, ["最低价"])),
+                    "close": close,
+                    "volume": self._parse_volume(self._pick(row, ["成交量"])),
+                    "amount": _parse_money_yuan(self._pick(row, ["成交额"])),
+                    "pct_chg": _parse_number(self._pick(row, ["涨跌幅"])),
+                }
+            )
+        df = pd.DataFrame(records)
+        if df.empty:
+            raise DataFetchError("妙想 API 日线无可用行")
+        df = df.drop_duplicates(subset=["date"]).sort_values("date")
+        df = df[(df["date"] >= start_date) & (df["date"] <= end_date)]
+        # 天数/字段完整性门槛：不够就降级到现有日线源，不硬凑
+        if len(df) < 20:
+            raise DataFetchError(
+                f"妙想 API 日线仅 {len(df)} 行（需>=20），降级到现有源"
+            )
+        if df[["open", "high", "low"]].isna().any().any():
+            raise DataFetchError("妙想 API 日线 OHLC 字段不完整，降级到现有源")
+        logger.info(
+            f"[MiaoxiangFetcher] {code} daily rows={len(df)} "
+            f"range={df['date'].iloc[0]}~{df['date'].iloc[-1]}"
+        )
+        return df.reset_index(drop=True)
 
     def _normalize_data(self, df: pd.DataFrame, stock_code: str) -> pd.DataFrame:
-        raise DataFetchError("MiaoxiangFetcher 不提供日线行情数据（专用补充数据源）")
+        out = df.copy()
+        out["date"] = pd.to_datetime(out["date"])
+        for col in ("open", "high", "low", "close", "volume", "amount", "pct_chg"):
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+        if out["pct_chg"].isna().all():
+            out["pct_chg"] = out["close"].pct_change() * 100
+        out["volume"] = out["volume"].fillna(0)
+        out["amount"] = out["amount"].fillna(0)
+        return out[["date", "open", "high", "low", "close", "volume", "amount", "pct_chg"]]
