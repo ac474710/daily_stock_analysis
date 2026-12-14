@@ -859,6 +859,26 @@ class DataFetcherManager:
         return kept
 
     @classmethod
+    def _order_daily_fetchers_for_market(
+        cls,
+        fetchers: List[BaseFetcher],
+        market: str,
+    ) -> List[BaseFetcher]:
+        """按市场钉住日线首选源（2026-12-14 用户决定）。
+
+        - A股(cn)：同花顺第一（实测 43 行/1.49s），妙想第二，其余按原优先级兜底
+        - 港股(hk)：妙想第一（同花顺不支持港股），其余按原优先级兜底
+        - 其他市场：保持原顺序（美股走专用 source_order 路由）
+        未配置对应 Key 时该源不在列表中，顺序自然退回原链。
+        """
+        pin = {"cn": ("HithinkFetcher", "MiaoxiangFetcher"), "hk": ("MiaoxiangFetcher",)}.get(market)
+        if not pin:
+            return fetchers
+        pinned = [f for name in pin for f in fetchers if f.name == name]
+        rest = [f for f in fetchers if f.name not in pin]
+        return pinned + rest
+
+    @classmethod
     def _filter_fetchers_by_capability(
         cls,
         fetchers: List[BaseFetcher],
@@ -1863,7 +1883,8 @@ class DataFetcherManager:
         - 如果配置了 Longbridge OAuth 或 Legacy 凭据：实例化 LongbridgeFetcher 作为美股/港股兜底
         - 未配置的可选数据源不实例化，避免在批量拉取时反复探测无效源
         - 默认优先级：
-          0. HithinkFetcher (Priority 0) - 同花顺官方 API（配置 Key 时）
+          0. HithinkFetcher / MiaoxiangFetcher (Priority 0) - 同花顺/妙想官方 API（配置 Key 时；
+             日线按市场钉序：A股同花顺>妙想，港股/美股妙想第一，见 _order_daily_fetchers_for_market）
           1. AkshareFetcher (Priority 1) - 新浪/腾讯接口（东财接口已移除）
           2. PytdxFetcher (Priority 2) - 通达信
           3. BaostockFetcher (Priority 3)
@@ -2068,6 +2089,7 @@ class DataFetcherManager:
         if market != "cn":
             fetchers = self._filter_daily_fetchers_for_market(fetchers, market)
         fetchers = self._filter_fetchers_by_capability(fetchers, capability="daily_data")
+        fetchers = self._order_daily_fetchers_for_market(fetchers, market)
         total_fetchers = len(fetchers)
 
         if total_fetchers == 0:
@@ -2088,9 +2110,11 @@ class DataFetcherManager:
                 # 指数始终 YFinance 首选（Longbridge 不提供指数K线）
                 source_order = ["YfinanceFetcher", "FinnhubFetcher"]
             elif prefer_lb:
-                source_order = ["LongbridgeFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher"]
+                source_order = ["MiaoxiangFetcher", "LongbridgeFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher"]
             else:
-                source_order = ["FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
+                # 美股日线妙想优先（2026-12-14 用户决定），失败/天数<20/字段不完整
+                # 由妙想 fetcher 抛错后自动降级到后续源；未配 Key 时不在 fetchers 中、自动跳过
+                source_order = ["MiaoxiangFetcher", "FinnhubFetcher", "AlphaVantageFetcher", "YfinanceFetcher", "LongbridgeFetcher"]
             # Futu(OpenD) 只在已配置 endpoint 时进入美股日 K 链路，且不占用锚定首位：
             # 它的位置由 FUTU_PRIORITY(默认 2) 与其它源的数值优先级共同决定，
             # 未配置 OpenD 的存量用户(如仅 Longbridge+YFinance)链路完全不变。
@@ -2098,7 +2122,9 @@ class DataFetcherManager:
                 source_order.append("FutuFetcher")
             # 消费各数据源当前优先级(含 *_PRIORITY 环境变量):默认优先级与内置链路一致,
             # 单项调整(如 YFINANCE_PRIORITY=0)即时生效;指数/Longbridge preferred 的锚定首选不被普通优先级覆盖
-            pin_first = bool(is_us_index or prefer_lb)
+            # 妙想已配置时钉住首位（美股日线妙想优先）；未配置则保持原有锚定规则
+            has_miaoxiang = any(f.name == "MiaoxiangFetcher" for f in fetchers)
+            pin_first = bool(is_us_index or prefer_lb or (has_miaoxiang and not is_us_index))
             source_order = self._order_us_sources_by_priority(source_order, pin_first=pin_first)
             market_label = "美股指数" if is_us_index else "美股"
             log_market_label = "US index" if is_us_index else "US"
