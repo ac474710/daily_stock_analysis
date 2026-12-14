@@ -666,6 +666,7 @@ class DataFetcherManager:
         "TushareFetcher": {"cn", "hk"},
         "TickPlusFetcher": {"cn"},
         "TickFlowFetcher": {"cn"},
+        "HithinkFetcher": {"cn"},
         # 妙想为垂直补充数据源（资金流/筹码分布），不提供日线行情
         "MiaoxiangFetcher": set(),
         "PytdxFetcher": {"cn"},
@@ -1929,6 +1930,21 @@ class DataFetcherManager:
         else:
             logger.debug("[data source init] skip MiaoxiangFetcher because MX_APIKEY is not configured")
 
+        hithink_api_key = getattr(config, "hithink_finance_api_key", None)
+        if not isinstance(hithink_api_key, str):
+            hithink_api_key = ""
+        hithink_api_key = hithink_api_key.strip()
+        hithink_fetcher = None
+        if hithink_api_key:
+            from .hithink_fetcher import HithinkFetcher
+
+            hithink_fetcher = HithinkFetcher(
+                api_key=hithink_api_key,
+                priority=getattr(config, "hithink_priority", 0),
+            )
+        else:
+            logger.debug("[data source init] skip HithinkFetcher because HITHINK_FINANCE_API_KEY is not configured")
+
         if LongbridgeFetcher.has_configured_credentials(config):
             optional_fetchers.append(LongbridgeFetcher())  # 长桥（美股/港股兜底，懒加载）
         else:
@@ -1958,6 +1974,7 @@ class DataFetcherManager:
         with self._fetchers_lock:
             tickplus_key = (getattr(config, "tickplus_api_key", None) or "").strip()
             self._fetchers = [
+                *([hithink_fetcher] if hithink_fetcher is not None else []),
                 *([TickPlusFetcher(tickplus_key, getattr(config, "tickplus_priority", 0))] if tickplus_key else []),
                 efinance,
                 akshare,
@@ -2820,6 +2837,16 @@ class DataFetcherManager:
                 
                 elif source == "tushare":
                     fetcher = self._get_fetcher_by_name("TushareFetcher", capability="realtime_quote")
+                    if fetcher is not None and hasattr(fetcher, 'get_realtime_quote'):
+                        record_provider_run_started(
+                            data_type="realtime_quote",
+                            provider=fetcher.name,
+                            operation="get_realtime_quote",
+                        )
+                        quote = self._call_fetcher_method(fetcher, 'get_realtime_quote', raw_stock_code or stock_code)
+
+                elif source == "hithink":
+                    fetcher = self._get_fetcher_by_name("HithinkFetcher", capability="realtime_quote")
                     if fetcher is not None and hasattr(fetcher, 'get_realtime_quote'):
                         record_provider_run_started(
                             data_type="realtime_quote",
