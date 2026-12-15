@@ -2638,6 +2638,14 @@ class DataFetcherManager:
             mx_quote = self._try_fetcher_quote(stock_code, "MiaoxiangFetcher", **target_kwargs)
             if mx_quote is not None:
                 logger.info(f"[realtime quote] {stock_code} fetched (source: MiaoxiangFetcher)")
+                if not (is_us or is_hk):
+                    # Miaoxiang snapshot carries no PE/PB/market-cap; supplement
+                    # missing valuation fields from Tencent like the HK/US paths
+                    # already do, otherwise the B-layout financial summary shows
+                    # "-" for every valuation cell on A-shares.
+                    mx_quote = self._supplement_quote(
+                        stock_code, mx_quote, "AkshareFetcher", source="tencent",
+                    )
                 return self._enrich_realtime_quote(
                     mx_quote,
                     realtime_cache_ttl=getattr(config, "realtime_cache_ttl", None),
@@ -4701,30 +4709,84 @@ class DataFetcherManager:
             [valuation_err] if valuation_err else [],
         )
 
-        # growth / earnings / institution (one AkShare call)
+        # growth / earnings / institution (AkShare). Fetch the core
+        # financial+dividend sections separately from the optional
+        # forecast/institution sections: the optional ones paginate the whole
+        # A-share market via Eastmoney and routinely blow the stage budget on
+        # overseas runners; with a single all-or-nothing call their timeout
+        # discarded the already-fetched financial report and the whole
+        # financial-summary table vanished (2026-12-15, 000568).
         if remaining_seconds <= 0:
             bundle_status = "failed"
             bundle_payload: Dict[str, Any] = {}
             bundle_errors = ["fundamental stage timeout"]
             bundle_ms = 0
         else:
-            bundle_timeout = min(fetch_timeout, remaining_seconds)
-            bundle_payload, bundle_err_msg, bundle_ms = self._run_with_retry(
-                lambda: self._fundamental_adapter.get_fundamental_bundle(stock_code),
-                bundle_timeout,
-                "fundamental_bundle",
-                quarantine_key=("akshare", "fundamental_bundle"),
+            # Reserve part of the stage budget for capital-flow/dragon-tiger/
+            # boards below; core gets the larger share of the bundle budget.
+            bundle_budget = min(fetch_timeout, remaining_seconds * 0.75)
+            core_timeout = max(0.0, bundle_budget * 0.7)
+            core_payload, core_err_msg, core_ms = self._run_with_retry(
+                lambda: self._fundamental_adapter.get_fundamental_bundle(
+                    stock_code, sections={"financial", "dividend"},
+                ),
+                core_timeout,
+                "fundamental_bundle_core",
+                quarantine_key=("akshare", "fundamental_bundle_core"),
             )
-            _consume_budget(bundle_ms)
-            if not isinstance(bundle_payload, dict):
-                bundle_status = "failed"
+            _consume_budget(core_ms)
+            bundle_ms = core_ms
+            if not isinstance(core_payload, dict):
                 bundle_payload = {}
-                bundle_errors = ["fundamental_bundle failed"]
-                if bundle_err_msg:
-                    bundle_errors.append(bundle_err_msg)
+                bundle_errors = ["fundamental_bundle_core failed"]
+                if core_err_msg:
+                    bundle_errors.append(core_err_msg)
             else:
-                bundle_status = str(bundle_payload.get("status", "not_supported"))
-                bundle_errors = [bundle_err_msg] if bundle_err_msg else []
+                bundle_payload = core_payload
+                bundle_errors = [core_err_msg] if core_err_msg else []
+
+            optional_timeout = max(0.0, min(fetch_timeout, remaining_seconds * 0.5))
+            if optional_timeout > 0:
+                optional_payload, optional_err_msg, optional_ms = self._run_with_retry(
+                    lambda: self._fundamental_adapter.get_fundamental_bundle(
+                        stock_code, sections={"forecast", "institution"},
+                    ),
+                    optional_timeout,
+                    "fundamental_bundle_optional",
+                    quarantine_key=("akshare", "fundamental_bundle_optional"),
+                )
+                _consume_budget(optional_ms)
+                bundle_ms += optional_ms
+                if isinstance(optional_payload, dict):
+                    opt_earnings = optional_payload.get("earnings")
+                    if isinstance(opt_earnings, dict) and opt_earnings:
+                        bundle_payload.setdefault("earnings", {}).update(opt_earnings)
+                    if optional_payload.get("institution"):
+                        bundle_payload["institution"] = optional_payload["institution"]
+                    bundle_payload.setdefault("source_chain", []).extend(
+                        optional_payload.get("source_chain", [])
+                    )
+                    bundle_payload.setdefault("errors", []).extend(
+                        optional_payload.get("errors", [])
+                    )
+                elif optional_err_msg:
+                    bundle_errors.append(f"fundamental_bundle_optional: {optional_err_msg}")
+
+            has_bundle_content = bool(
+                bundle_payload.get("growth")
+                or bundle_payload.get("earnings")
+                or bundle_payload.get("institution")
+            )
+            bundle_status = "partial" if has_bundle_content else (
+                "failed" if bundle_errors else "not_supported"
+            )
+            _fin = (bundle_payload.get("earnings") or {}).get("financial_report")
+            logger.info(
+                "[fundamental] %s bundle status=%s financial_report=%s errors=%s (%dms)",
+                stock_code, bundle_status,
+                "present" if _fin else "missing",
+                (bundle_payload.get("errors") or []) + bundle_errors, bundle_ms,
+            )
 
         bundle_chain = self._normalize_source_chain(
             bundle_payload.get("source_chain", []),
