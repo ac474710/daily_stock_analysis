@@ -128,6 +128,53 @@ class TestFundamentalAdapter(unittest.TestCase):
         self.assertEqual(dividend_payload.get("ttm_event_count"), 1)
         self.assertAlmostEqual(dividend_payload.get("ttm_cash_dividend_per_share"), 0.3, places=6)
 
+    def test_core_sections_skip_optional_market_wide_blocks(self) -> None:
+        """Core fetch must not call forecast/institution (market-wide EM paging).
+
+        Regression: 2026-12-15 000568 financial summary vanished because the
+        optional blocks blew the stage budget and the all-or-nothing timeout
+        discarded the already-fetched financial report.
+        """
+        adapter = AkshareFundamentalAdapter()
+        fin_df = pd.DataFrame({
+            "股票代码": ["000568"], "报告期": ["2026-09-30"],
+            "营业总收入": [1000.0], "归母净利润": [300.0],
+            "经营活动产生的现金流量净额": [500.0], "净资产收益率": [18.2],
+        })
+        calls = []
+
+        def fake_candidates(candidates, stock_code=None):
+            calls.append([name for name, _ in candidates])
+            if any("financial" in name for name, _ in candidates):
+                return fin_df, "stock_financial_abstract", []
+            return None, None, []
+
+        with patch.object(adapter, "_call_df_candidates", side_effect=fake_candidates):
+            result = adapter.get_fundamental_bundle(
+                "000568", sections={"financial", "dividend"},
+            )
+        self.assertEqual(result["earnings"]["financial_report"]["revenue"], 1000.0)
+        flat = [name for group in calls for name in group]
+        self.assertNotIn("stock_yjyg_em", flat)
+        self.assertNotIn("stock_yjkb_em", flat)
+        self.assertNotIn("stock_institute_hold", flat)
+        self.assertNotIn("stock_gdfx_top_10_em", flat)
+        # Dividend: Sina/CNInfo before Eastmoney.
+        self.assertLess(
+            flat.index("stock_history_dividend_detail"),
+            flat.index("stock_fhps_detail_em"),
+        )
+
+    def test_core_sections_empty_financial_is_not_supported(self) -> None:
+        adapter = AkshareFundamentalAdapter()
+        with patch.object(adapter, "_call_df_candidates", return_value=(None, None, ["x:Timeout"])):
+            result = adapter.get_fundamental_bundle(
+                "000568", sections={"financial", "dividend"},
+            )
+        self.assertEqual(result["status"], "not_supported")
+        self.assertNotIn("financial_report", result["earnings"])
+
+
     def test_build_dividend_payload_returns_empty_when_code_not_matched(self) -> None:
         now = datetime.now().strftime("%Y-%m-%d")
         df = pd.DataFrame(
