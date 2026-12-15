@@ -205,7 +205,7 @@ class HithinkFetcher(BaseFetcher):
                 {"thscodes": thscode},
             )
         except DataFetchError as exc:
-            logger.info("[HithinkFetcher] %s 快照失败: %s", thscode, exc)
+            logger.info("[HithinkFetcher] %s snapshot failed: %s", thscode, exc)
             return None
         items = data.get("item") or []
         if not items:

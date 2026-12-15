@@ -35,7 +35,7 @@ def test_akshare_recognized_index_uses_index_daily_api_and_standard_columns() ->
         }
     )
     index_daily = MagicMock(return_value=raw)
-    fake_akshare = types.SimpleNamespace(stock_zh_index_daily_em=index_daily)
+    fake_akshare = types.SimpleNamespace(stock_zh_index_daily=index_daily)
     fetcher = _make_fetcher()
 
     with patch.dict(sys.modules, {"akshare": fake_akshare}), patch.object(
@@ -48,16 +48,13 @@ def test_akshare_recognized_index_uses_index_daily_api_and_standard_columns() ->
             "sh000016", start_date="2026-08-01", end_date="2026-08-21"
         )
 
-    index_daily.assert_called_once_with(
-        symbol="sh000016", start_date="20260801", end_date="20260821"
-    )
+    # Sina index daily takes only symbol; the fetcher filters the range.
+    index_daily.assert_called_once_with(symbol="sh000016")
     timeout_call.assert_called_once_with(
         index_daily,
         timeout=fetcher._history_call_timeout,
-        call_name="ak.stock_zh_index_daily_em",
+        call_name="ak.stock_zh_index_daily",
         symbol="sh000016",
-        start_date="20260801",
-        end_date="20260821",
     )
     assert set(STANDARD_COLUMNS).issubset(df.columns)
     assert set(["code", "ma5", "ma10", "ma20"]).issubset(df.columns)
@@ -77,7 +74,7 @@ def test_akshare_index_daily_sorts_and_handles_missing_amount_and_infinite_pct()
         }
     )
     fake_akshare = types.SimpleNamespace(
-        stock_zh_index_daily_em=MagicMock(return_value=raw)
+        stock_zh_index_daily=MagicMock(return_value=raw)
     )
     fetcher = _make_fetcher()
 
@@ -109,7 +106,7 @@ def test_akshare_index_daily_rejects_invalid_required_schema() -> None:
         }
     )
     fake_akshare = types.SimpleNamespace(
-        stock_zh_index_daily_em=MagicMock(return_value=raw)
+        stock_zh_index_daily=MagicMock(return_value=raw)
     )
     fetcher = _make_fetcher()
 
@@ -134,7 +131,7 @@ def test_akshare_index_daily_rejects_unparseable_dates() -> None:
         }
     )
     fake_akshare = types.SimpleNamespace(
-        stock_zh_index_daily_em=MagicMock(return_value=raw)
+        stock_zh_index_daily=MagicMock(return_value=raw)
     )
     fetcher = _make_fetcher()
 
@@ -149,7 +146,7 @@ def test_akshare_index_daily_rejects_unparseable_dates() -> None:
 
 @pytest.mark.parametrize("error_type", [ConnectionError, TimeoutError])
 def test_akshare_index_daily_preserves_retryable_builtin_errors(error_type) -> None:
-    fake_akshare = types.SimpleNamespace(stock_zh_index_daily_em=object())
+    fake_akshare = types.SimpleNamespace(stock_zh_index_daily=object())
     fetcher = _make_fetcher()
 
     with patch.dict(sys.modules, {"akshare": fake_akshare}), patch(
@@ -171,7 +168,7 @@ def test_akshare_index_daily_preserves_retryable_builtin_errors(error_type) -> N
 def test_akshare_index_daily_classifies_non_retryable_errors(
     error, expected_type
 ) -> None:
-    fake_akshare = types.SimpleNamespace(stock_zh_index_daily_em=object())
+    fake_akshare = types.SimpleNamespace(stock_zh_index_daily=object())
     fetcher = _make_fetcher()
 
     with patch.dict(sys.modules, {"akshare": fake_akshare}), patch(
@@ -227,7 +224,7 @@ def test_akshare_index_name_filters_exchange_spot_table() -> None:
             }
         )
     )
-    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_em=spot)
+    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_sina=spot)
     fetcher = _make_fetcher()
 
     with patch.dict(sys.modules, {"akshare": fake_akshare}), patch.object(
@@ -239,12 +236,12 @@ def test_akshare_index_name_filters_exchange_spot_table() -> None:
         name = fetcher.get_stock_name("sh000016")
 
     assert name == "上证50"
-    spot.assert_called_once_with(symbol="上证系列指数")
+    # Sina index spot returns the whole table; no symbol argument.
+    spot.assert_called_once_with()
     timeout_call.assert_called_once_with(
         spot,
         timeout=fetcher._history_call_timeout,
-        call_name="ak.stock_zh_index_spot_em",
-        symbol="上证系列指数",
+        call_name="ak.stock_zh_index_spot_sina",
     )
 
 
@@ -252,7 +249,7 @@ def test_akshare_index_name_uses_shenzhen_spot_table() -> None:
     spot = MagicMock(
         return_value=pd.DataFrame({"代码": [399001], "名称": ["深证成指"]})
     )
-    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_em=spot)
+    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_sina=spot)
     fetcher = _make_fetcher()
 
     with patch.dict(sys.modules, {"akshare": fake_akshare}), patch.object(
@@ -264,14 +261,14 @@ def test_akshare_index_name_uses_shenzhen_spot_table() -> None:
         name = fetcher.get_stock_name("sz399001")
 
     assert name == "深证成指"
-    spot.assert_called_once_with(symbol="深证系列指数")
+    spot.assert_called_once_with()
 
 
 def test_akshare_index_name_rejects_missing_name_value() -> None:
     spot = MagicMock(
         return_value=pd.DataFrame({"代码": ["000016"], "名称": [pd.NA]})
     )
-    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_em=spot)
+    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_sina=spot)
     fetcher = _make_fetcher()
 
     with patch.dict(sys.modules, {"akshare": fake_akshare}), patch.object(
@@ -294,7 +291,7 @@ def test_akshare_index_name_uses_first_non_blank_duplicate() -> None:
             }
         )
     )
-    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_em=spot)
+    fake_akshare = types.SimpleNamespace(stock_zh_index_spot_sina=spot)
     fetcher = _make_fetcher()
 
     with patch.dict(sys.modules, {"akshare": fake_akshare}), patch.object(

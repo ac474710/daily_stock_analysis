@@ -661,6 +661,9 @@ class DataFetcherManager:
 
     _DAILY_MARKET_FETCHER_SUPPORT = {
         "TencentFetcher": {"cn"},
+        # Efinance (Eastmoney) is no longer registered by default, but if a
+        # caller injects it explicitly it must stay CN-only for HK routing.
+        "EfinanceFetcher": {"cn"},
         "AkshareFetcher": {"cn", "hk"},
         "TushareFetcher": {"cn", "hk"},
         "TickPlusFetcher": {"cn"},

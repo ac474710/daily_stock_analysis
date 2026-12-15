@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Regression tests for HK stock name fallback when stock_hk_spot_em fails.
+Regression tests for HK realtime quotes after Eastmoney removal.
+
+stock_hk_spot_em was removed on 2026-12-14; HK realtime now goes
+straight to Sina stock_hk_spot, with no EM cache in between.
 
 Covers: data_provider/akshare_fetcher.py _get_hk_realtime_quote
 """
@@ -39,28 +42,6 @@ class _DummyCircuitBreaker:
         self.failures.append((source, error))
 
 
-def _make_spot_em_df():
-    """Simulate stock_hk_spot_em() return value."""
-    return pd.DataFrame([{
-        '代码': '00700',
-        '名称': '腾讯控股',
-        '最新价': 370.0,
-        '涨跌幅': 1.5,
-        '涨跌额': 5.5,
-        '成交量': 10000,
-        '成交额': 3700000.0,
-        '量比': 1.2,
-        '换手率': 0.3,
-        '振幅': 2.0,
-        '市盈率': 20.0,
-        '市净率': 3.5,
-        '总市值': 3.5e12,
-        '流通市值': 3.5e12,
-        '52周最高': 400.0,
-        '52周最低': 280.0,
-    }])
-
-
 def _make_spot_df():
     """Simulate stock_hk_spot() return value (sina source)."""
     return pd.DataFrame([{
@@ -81,7 +62,7 @@ def _make_spot_df():
 
 
 class TestHKRealtimeFallback(unittest.TestCase):
-    """stock_hk_spot_em 失败时应 fallback 到 stock_hk_spot。"""
+    """港股实时直接走新浪 stock_hk_spot，东财接口不再被调用。"""
 
     def setUp(self):
         self.fetcher = AkshareFetcher()
@@ -97,25 +78,26 @@ class TestHKRealtimeFallback(unittest.TestCase):
         self.fetcher._set_random_user_agent = lambda: None
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
-    def test_em_success_returns_quote_with_name(self, mock_cb):
-        """stock_hk_spot_em 成功时直接返回含名称的 quote。"""
+    def test_sina_success_returns_quote_with_name(self, mock_cb):
+        """新浪 stock_hk_spot 成功时返回含名称的 quote，东财不被调用。"""
         mock_cb.return_value = _DummyCircuitBreaker()
         ak_mock = MagicMock()
-        ak_mock.stock_hk_spot_em.return_value = _make_spot_em_df()
+        ak_mock.stock_hk_spot.return_value = _make_spot_df()
 
         with patch.dict(sys.modules, {"akshare": ak_mock}):
             quote = self.fetcher._get_hk_realtime_quote("HK00700")
 
         self.assertIsNotNone(quote)
         self.assertEqual(quote.name, "腾讯控股")
-        self.assertAlmostEqual(quote.price, 370.0)
+        self.assertAlmostEqual(quote.price, 368.0)
+        ak_mock.stock_hk_spot_em.assert_not_called()
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
-    def test_repeated_em_lookup_uses_hot_cache_without_network_delay(self, mock_cb):
-        """首次拉取后，TTL 内查询不应再次调用接口或执行限速等待。"""
+    def test_repeated_lookup_refetches_sina_without_em_cache(self, mock_cb):
+        """东财热缓存已移除：重复查询每次都走新浪接口。"""
         mock_cb.return_value = _DummyCircuitBreaker()
         ak_mock = MagicMock()
-        ak_mock.stock_hk_spot_em.return_value = _make_spot_em_df()
+        ak_mock.stock_hk_spot.return_value = _make_spot_df()
         self.fetcher._set_random_user_agent = MagicMock()
         self.fetcher._enforce_rate_limit = MagicMock()
 
@@ -125,26 +107,27 @@ class TestHKRealtimeFallback(unittest.TestCase):
 
         self.assertIsNotNone(first_quote)
         self.assertIsNotNone(cached_quote)
-        ak_mock.stock_hk_spot_em.assert_called_once()
-        self.fetcher._set_random_user_agent.assert_called_once()
-        self.fetcher._enforce_rate_limit.assert_called_once()
+        self.assertEqual(ak_mock.stock_hk_spot.call_count, 2)
+        ak_mock.stock_hk_spot_em.assert_not_called()
+        self.assertEqual(self.fetcher._set_random_user_agent.call_count, 2)
+        self.assertEqual(self.fetcher._enforce_rate_limit.call_count, 2)
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
-    def test_parallel_cold_lookups_share_one_em_request(self, mock_cb):
-        """组合快照并发冷查询时，全市场主接口只能由一个线程刷新。"""
+    def test_parallel_cold_lookups_each_fetch_sina(self, mock_cb):
+        """并发冷查询各自走新浪接口，东财全市场接口不再被调用。"""
         mock_cb.return_value = _DummyCircuitBreaker()
         codes = ["00700", "09988", "03690", "01810"]
-        em_df = pd.concat(
-            [_make_spot_em_df().assign(代码=code) for code in codes],
+        sina_df = pd.concat(
+            [_make_spot_df().assign(代码=code) for code in codes],
             ignore_index=True,
         )
         ak_mock = MagicMock()
 
-        def delayed_em_response():
+        def delayed_sina_response():
             time.sleep(0.05)
-            return em_df
+            return sina_df
 
-        ak_mock.stock_hk_spot_em.side_effect = delayed_em_response
+        ak_mock.stock_hk_spot.side_effect = delayed_sina_response
         start = threading.Barrier(len(codes))
 
         def fetch(code: str):
@@ -159,37 +142,29 @@ class TestHKRealtimeFallback(unittest.TestCase):
                 quotes = list(executor.map(fetch, codes))
 
         self.assertTrue(all(quote is not None for quote in quotes))
-        ak_mock.stock_hk_spot_em.assert_called_once()
-        ak_mock.stock_hk_spot.assert_not_called()
+        ak_mock.stock_hk_spot_em.assert_not_called()
+        self.assertEqual(ak_mock.stock_hk_spot.call_count, len(codes))
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
-    def test_em_failure_falls_back_to_spot(self, mock_cb):
-        """stock_hk_spot_em 抛异常时应 fallback 到 stock_hk_spot 并返回名称。"""
+    def test_sina_failure_returns_none_without_em(self, mock_cb):
+        """新浪失败时返回 None，且不回退东财接口。"""
         mock_cb.return_value = _DummyCircuitBreaker()
         ak_mock = MagicMock()
-        ak_mock.stock_hk_spot_em.side_effect = Exception("接口异常：数据源不可用")
-        ak_mock.stock_hk_spot.return_value = _make_spot_df()
+        ak_mock.stock_hk_spot.side_effect = Exception("新浪接口异常")
 
         with patch.dict(sys.modules, {"akshare": ak_mock}):
             quote = self.fetcher._get_hk_realtime_quote("HK00700")
 
-        self.assertIsNotNone(quote)
-        self.assertEqual(quote.name, "腾讯控股")
-        self.assertAlmostEqual(quote.price, 368.0)
+        self.assertIsNone(quote)
         ak_mock.stock_hk_spot.assert_called_once()
+        ak_mock.stock_hk_spot_em.assert_not_called()
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
-    def test_parallel_em_failure_reuses_negative_cache_before_fallback(self, mock_cb):
-        """并发冷启动失败时应只尝试一次主接口，其余线程复用失败结果后走备用链路。"""
+    def test_parallel_lookups_do_not_use_em_negative_cache(self, mock_cb):
+        """并发查询不写东财负缓存，各自走新浪。"""
         mock_cb.return_value = _DummyCircuitBreaker()
         codes = ["00700", "09988", "03690", "01810"]
         ak_mock = MagicMock()
-
-        def delayed_em_failure():
-            time.sleep(0.05)
-            raise Exception("东方财富接口超时")
-
-        ak_mock.stock_hk_spot_em.side_effect = delayed_em_failure
         ak_mock.stock_hk_spot.return_value = pd.concat(
             [_make_spot_df().assign(代码=code) for code in codes],
             ignore_index=True,
@@ -208,13 +183,13 @@ class TestHKRealtimeFallback(unittest.TestCase):
                 quotes = list(executor.map(fetch, codes))
 
         self.assertTrue(all(quote is not None for quote in quotes))
-        ak_mock.stock_hk_spot_em.assert_called_once()
+        ak_mock.stock_hk_spot_em.assert_not_called()
         self.assertEqual(ak_mock.stock_hk_spot.call_count, len(codes))
-        self.assertEqual(akshare_fetcher_module._hk_realtime_cache["last_result"], "failure")
+        self.assertIsNone(akshare_fetcher_module._hk_realtime_cache["last_result"])
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
     def test_both_fail_returns_none(self, mock_cb):
-        """stock_hk_spot_em 和 stock_hk_spot 都失败时返回 None，不抛异常。"""
+        """新浪失败时返回 None，不抛异常。"""
         mock_cb.return_value = _DummyCircuitBreaker()
         ak_mock = MagicMock()
         ak_mock.stock_hk_spot_em.side_effect = Exception("东方财富接口超时")
@@ -226,46 +201,38 @@ class TestHKRealtimeFallback(unittest.TestCase):
         self.assertIsNone(quote)
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
-    def test_em_returns_empty_df_falls_back_to_spot(self, mock_cb):
-        """stock_hk_spot_em 返回空 DataFrame 时应 fallback 到 stock_hk_spot。"""
+    def test_sina_returns_empty_df_returns_none(self, mock_cb):
+        """新浪返回空 DataFrame 时返回 None，不写东财缓存。"""
         mock_cb.return_value = _DummyCircuitBreaker()
         ak_mock = MagicMock()
-        ak_mock.stock_hk_spot_em.return_value = pd.DataFrame(columns=['代码', '名称', '最新价'])
-        ak_mock.stock_hk_spot.return_value = _make_spot_df()
+        ak_mock.stock_hk_spot.return_value = pd.DataFrame(columns=['代码', '名称', '最新价'])
 
         with patch.dict(sys.modules, {"akshare": ak_mock}):
             quote = self.fetcher._get_hk_realtime_quote("HK00700")
-            cached_fallback_quote = self.fetcher._get_hk_realtime_quote("HK00700")
 
-        self.assertIsNotNone(quote)
-        self.assertIsNotNone(cached_fallback_quote)
-        self.assertEqual(quote.name, "腾讯控股")
-        self.assertEqual(cached_fallback_quote.name, "腾讯控股")
+        self.assertIsNone(quote)
         self.assertIsNone(akshare_fetcher_module._hk_realtime_cache["data"])
-        self.assertEqual(akshare_fetcher_module._hk_realtime_cache["last_result"], "failure")
-        ak_mock.stock_hk_spot_em.assert_called_once()
-        self.assertEqual(ak_mock.stock_hk_spot.call_count, 2)
+        ak_mock.stock_hk_spot_em.assert_not_called()
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
-    def test_em_missing_code_column_falls_back_without_poisoning_cache(self, mock_cb):
-        """主接口结构异常时应保留 fallback，且异常结果不得写入缓存。"""
+    def test_sina_missing_code_column_returns_none(self, mock_cb):
+        """新浪结构异常时返回 None 并记录熔断失败，不污染缓存。"""
         cb = _DummyCircuitBreaker()
         mock_cb.return_value = cb
         ak_mock = MagicMock()
-        ak_mock.stock_hk_spot_em.return_value = pd.DataFrame([{
+        ak_mock.stock_hk_spot.return_value = pd.DataFrame([{
             "名称": "腾讯控股",
             "最新价": 370.0,
         }])
-        ak_mock.stock_hk_spot.return_value = _make_spot_df()
 
         with patch.dict(sys.modules, {"akshare": ak_mock}):
             quote = self.fetcher._get_hk_realtime_quote("HK00700")
 
-        self.assertIsNotNone(quote)
-        self.assertAlmostEqual(quote.price, 368.0)
+        self.assertIsNone(quote)
         ak_mock.stock_hk_spot.assert_called_once()
+        ak_mock.stock_hk_spot_em.assert_not_called()
         self.assertIsNone(akshare_fetcher_module._hk_realtime_cache["data"])
-        self.assertTrue(any(source == "akshare_hk_em" for source, _ in cb.failures))
+        self.assertTrue(any(source == "akshare_hk_sina" for source, _ in cb.failures))
 
     @patch("data_provider.akshare_fetcher.get_realtime_circuit_breaker")
     def test_malformed_hot_cache_falls_back_without_refetching_em(self, mock_cb):

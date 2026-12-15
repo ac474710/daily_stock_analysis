@@ -560,17 +560,17 @@ class AkshareFetcher(BaseFetcher):
 
         result = df.copy()
         parsed_dates = pd.to_datetime(result["date"], errors="coerce", format="mixed")
-        in_range = (parsed_dates >= pd.to_datetime(start_date)) & (
-            parsed_dates <= pd.to_datetime(end_date)
-        )
-        result = result[in_range].reset_index(drop=True)
-        parsed_dates = pd.to_datetime(result["date"], errors="coerce", format="mixed")
         if parsed_dates.isna().any():
             invalid_dates = result.loc[parsed_dates.isna(), "date"].astype(str).tolist()
             raise DataFetchError(
                 "Akshare 指数数据包含无法解析的 date: "
                 + ", ".join(invalid_dates[:3])
             )
+        in_range = (parsed_dates >= pd.to_datetime(start_date)) & (
+            parsed_dates <= pd.to_datetime(end_date)
+        )
+        result = result[in_range].reset_index(drop=True)
+        parsed_dates = parsed_dates[in_range].reset_index(drop=True)
         result["_index_sort_date"] = parsed_dates
         result = (
             result.sort_values("_index_sort_date", kind="stable")

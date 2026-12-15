@@ -31,7 +31,7 @@ def _apply_actions_env(monkeypatch, *, tickplus='', tushare='', explicit=''):
     ('test-key', '', '', 'tickplus,tencent,'),
     ('test-key', 'other-key', '', 'tickplus,tushare,tencent,'),
     ('', 'other-key', '', 'tushare,tencent,'),
-    ('', '', '', 'tencent,akshare_sina,'),
+    ('', '', '', 'tencent,akshare_sina'),
     ('test-key', '', 'tencent,akshare_sina', 'tencent,akshare_sina'),
     ('test-key', '', 'tickflow,tickplus,tencent', 'tickflow,tickplus,tencent'),
 ])

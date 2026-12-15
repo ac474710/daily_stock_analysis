@@ -865,7 +865,8 @@ class TestEnhanceContextRealtimeOverride(unittest.TestCase):
 
                 self.assertIsNotNone(quote)
                 ak.stock_hk_spot_em.assert_not_called()
-                self.assertEqual(ak.stock_hk_spot.call_count, int(route == "sina_fallback"))
+                # EM cache route removed: both routes fetch via Sina spot.
+                self.assertEqual(ak.stock_hk_spot.call_count, 1)
                 self.assertEqual(quote.fetched_at, now.isoformat())
                 for field in ("provider_timestamp", "pre_close", "open_price", "high", "low"):
                     self.assertIsNone(getattr(quote, field))

@@ -142,7 +142,6 @@ class TestFetcherSourceOptimization(unittest.TestCase):
         self.assertEqual(
             manager.available_fetchers,
             [
-                "EfinanceFetcher",
                 "AkshareFetcher",
                 "PytdxFetcher",
                 "BaostockFetcher",

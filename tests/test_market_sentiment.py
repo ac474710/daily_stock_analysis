@@ -34,33 +34,13 @@ def _pools(kind, day, *, corroborate_for=None):
     return LimitPool({}, day)
 
 
-def test_pool_requires_date_count_and_unique_codes():
+def test_pool_unavailable_after_eastmoney_removal():
+    """东财涨停池已移除：fetch_limit_pool 恒抛 LimitPoolUnavailable 且不发网络请求。"""
     with patch("data_provider.market_sentiment.requests.Session") as factory:
-        response = factory.return_value.__enter__.return_value.get.return_value
-        for data in (
-            {"qdate": 20261112, "tc": 0, "pool": []},
-            {"qdate": 20261113, "tc": 1, "pool": []},
-            {"qdate": 20261113, "tc": 2, "pool": [{"c": "000001"}, {"c": "000001"}]},
-            None,
-        ):
-            response.json.return_value = {"rc": 0, "data": data}
-            with pytest.raises(LimitPoolUnavailable):
-                fetch_limit_pool("broken", TARGET)
-        response.json.return_value = {"rc": 0, "data": {"qdate": 20261113, "tc": 0, "pool": []}}
-        assert fetch_limit_pool("broken", TARGET).boards == {}
-        response.json.return_value = {
-            "rc": 0, "data": {"qdate": 20261113, "tc": 1, "pool": [{"c": "000001", "ylbc": 2}]},
-        }
-        assert fetch_limit_pool("previous", TARGET).boards == {"000001": 2}
-        response.json.return_value = {
-            "rc": 0, "data": {"qdate": 20261113, "tc": 1, "pool": [{"c": "000001", "lbc": 2}]},
-        }
-        with pytest.raises(LimitPoolUnavailable):
-            fetch_limit_pool("closed", PREVIOUS)
-        assert fetch_limit_pool("closed", PREVIOUS, corroborate_for=TARGET) == LimitPool({"000001": 2}, TARGET)
-        response.json.return_value = {"rc": 0, "data": {"qdate": 20261113, "tc": 0, "pool": []}}
-        with pytest.raises(LimitPoolUnavailable):
-            fetch_limit_pool("closed", PREVIOUS, corroborate_for=TARGET)
+        for kind in ("broken", "previous", "closed"):
+            with pytest.raises(LimitPoolUnavailable, match="removed"):
+                fetch_limit_pool(kind, TARGET)
+        factory.assert_not_called()
 
 
 def test_breadth_uses_manager_fallback_but_pool_failures_remain_missing(monkeypatch):

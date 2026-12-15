@@ -2,7 +2,6 @@ import logging
 import sys
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
 import requests
 
@@ -216,36 +215,14 @@ def test_tencent_realtime_volume_falls_back_to_legacy_hand_unit_when_not_cross_c
     assert quote.volume == 123400
 
 
-def test_hot_stocks_uses_eastmoney_hot_ranking_when_available(monkeypatch, akshare_fetcher):
-    fake_akshare = SimpleNamespace()
-    monkeypatch.setitem(sys.modules, "akshare", fake_akshare)
-    monkeypatch.setattr(
-        akshare_fetcher,
-        "_get_eastmoney_hot_stocks",
-        lambda _ak, n: [
-            {
-                "rank": 1,
-                "code": "SZ000066",
-                "name": "中国长城",
-                "price": 21.8,
-                "change_pct": 9.99,
-                "source": "东方财富人气榜",
-            }
-        ],
-    )
-
-    result = akshare_fetcher.get_hot_stocks(5)
-
-    assert result[0]["source"] == "东方财富人气榜"
-    assert result[0]["name"] == "中国长城"
-
-
-def test_hot_stocks_falls_back_to_xueqiu_when_primary_sources_empty(monkeypatch, akshare_fetcher):
+def test_hot_stocks_uses_xueqiu_only_after_eastmoney_removal(monkeypatch, akshare_fetcher):
+    """东财人气榜/飙升榜已移除：热榜只走雪球，东财 helper 不被调用。"""
     call_order = []
 
     def _eastmoney(_ak, _n):
         call_order.append("eastmoney_hot")
-        return None
+        return [{"rank": 1, "code": "SZ000066", "name": "中国长城",
+                 "price": 21.8, "change_pct": 9.99, "source": "东方财富人气榜"}]
 
     def _up(_ak, _n):
         call_order.append("eastmoney_hot_up")
@@ -264,80 +241,39 @@ def test_hot_stocks_falls_back_to_xueqiu_when_primary_sources_empty(monkeypatch,
             }
         ]
 
+    monkeypatch.setitem(sys.modules, "akshare", SimpleNamespace())
     monkeypatch.setattr(akshare_fetcher, "_get_eastmoney_hot_stocks", _eastmoney)
     monkeypatch.setattr(akshare_fetcher, "_get_eastmoney_hot_up_stocks", _up)
     monkeypatch.setattr(akshare_fetcher, "_get_xueqiu_hot_stocks", _xueqiu)
 
     result = akshare_fetcher.get_hot_stocks(5)
 
-    assert call_order == ["eastmoney_hot", "eastmoney_hot_up", "xueqiu"]
-    assert result == [
-        {
-            "rank": 1,
-            "code": "SH600004",
-            "name": "华夏银行",
-            "price": 7.21,
-            "change_pct": None,
-            "source": "雪球关注榜",
-        }
-    ]
+    assert call_order == ["xueqiu"]
+    assert result[0]["source"] == "雪球关注榜"
 
 
-def test_limit_up_pool_zero_pads_first_seal_times_before_sorting(monkeypatch, akshare_fetcher):
-    df = pd.DataFrame(
-        [
-            {
-                "代码": "000002",
-                "名称": "午后股",
-                "涨跌幅": 10.0,
-                "最新价": 12.3,
-                "成交额": 1,
-                "换手率": 2,
-                "封板资金": 3,
-                "首次封板时间": 141354,
-                "最后封板时间": 141500,
-                "炸板次数": 0,
-                "涨停统计": "1/1",
-                "连板数": 1,
-                "所属行业": "地产",
-            },
-            {
-                "代码": "000001",
-                "名称": "竞价股",
-                "涨跌幅": 10.0,
-                "最新价": 10.0,
-                "成交额": 1,
-                "换手率": 2,
-                "封板资金": 3,
-                "首次封板时间": 92500,
-                "最后封板时间": 93000,
-                "炸板次数": 0,
-                "涨停统计": "1/1",
-                "连板数": 1,
-                "所属行业": "计算机",
-            },
-            {
-                "代码": "000003",
-                "名称": "早盘股",
-                "涨跌幅": 10.0,
-                "最新价": 11.0,
-                "成交额": 1,
-                "换手率": 2,
-                "封板资金": 3,
-                "首次封板时间": 101500,
-                "最后封板时间": 102000,
-                "炸板次数": 0,
-                "涨停统计": "1/1",
-                "连板数": 1,
-                "所属行业": "电子",
-            },
-        ]
+def test_hot_stocks_returns_none_when_xueqiu_empty(monkeypatch, akshare_fetcher):
+    monkeypatch.setitem(sys.modules, "akshare", SimpleNamespace())
+    monkeypatch.setattr(akshare_fetcher, "_get_xueqiu_hot_stocks", lambda _ak, _n: [])
+
+    assert akshare_fetcher.get_hot_stocks(5) is None
+
+
+def test_limit_up_pool_unavailable_after_eastmoney_removal(monkeypatch, akshare_fetcher):
+    """涨停池东财接口已移除且无替代源：返回 None 且不调用东财。"""
+    calls = []
+    fake_akshare = SimpleNamespace(
+        stock_zt_pool_em=lambda date: calls.append(date)
     )
-    fake_akshare = SimpleNamespace(stock_zt_pool_em=lambda date: df)
     monkeypatch.setitem(sys.modules, "akshare", fake_akshare)
 
-    result = akshare_fetcher.get_limit_up_pool(date="20260511", n=3)
+    assert akshare_fetcher.get_limit_up_pool(date="20260511", n=3) is None
+    assert calls == []
 
-    assert [row["code"] for row in result] == ["000001", "000003", "000002"]
-    assert result[0]["first_limit_time"] == "092500"
-    assert result[0]["last_limit_time"] == "093000"
+
+def test_limit_time_value_zero_pads_seal_times():
+    normalize = AkshareFetcher._normalize_limit_time_value
+    assert normalize(92500) == "092500"
+    assert normalize(93000) == "093000"
+    assert normalize(141354) == "141354"
+    assert normalize("") == ""
