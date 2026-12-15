@@ -2351,6 +2351,7 @@ class NotificationService(
                 "concept_bottom": [],
                 "institution": {},
                 "institution_status": None,
+                "valuation": {},
                 "market_snapshot": getattr(result, "market_snapshot", None) or {},
             }
 
@@ -2395,6 +2396,8 @@ class NotificationService(
             "concept_bottom": concept_bottom,
             "institution": institution_data,
             "institution_status": institution_block.get("status"),
+            "valuation": (ctx.get("valuation") or {}).get("data") or {}
+            if isinstance(ctx.get("valuation"), dict) else {},
             "market_snapshot": getattr(result, "market_snapshot", None) or {},
         }
 
@@ -2446,6 +2449,9 @@ class NotificationService(
         snapshot = blocks.get("market_snapshot") or {}
         if not isinstance(snapshot, dict):
             snapshot = {}
+        valuation = blocks.get("valuation") or {}
+        if not isinstance(valuation, dict):
+            valuation = {}
         currency = report.get("currency") if isinstance(report.get("currency"), str) else None
         cap_currency = (
             report.get("market_cap_currency")
@@ -2536,17 +2542,17 @@ class NotificationService(
                   L("book_value_per_share_label", "每股净资产"),
                   per_share(report.get("book_value_per_share")))),
             (L("market_cap_label", "总市值"),
-             cell(amt(pick((report, "market_cap"), (snapshot, "total_mv")), cap_currency),
+             cell(amt(pick((report, "market_cap"), (snapshot, "total_mv"), (valuation, "total_mv")), cap_currency),
                   L("float_market_cap_label", "流通市值"),
-                  amt(pick((report, "float_market_cap"), (snapshot, "circ_mv")), cap_currency))),
+                  amt(pick((report, "float_market_cap"), (snapshot, "circ_mv"), (valuation, "circ_mv")), cap_currency))),
             (L("pe_ttm_label", "PE(TTM)"),
-             cell(ratio(pick((report, "pe_ttm"), (snapshot, "pe_ratio"))),
+             cell(ratio(pick((report, "pe_ttm"), (snapshot, "pe_ratio"), (valuation, "pe_ratio"))),
                   L("turnover_rate_fin_label", "换手率"),
                   pct(turnover))),
             (L("ps_ttm_label", "PS(TTM)"),
              cell(ratio(report.get("ps_ttm")),
                   L("pb_label", "PB"),
-                  ratio(pick((report, "pb"), (snapshot, "pb_ratio"))))),
+                  ratio(pick((report, "pb"), (snapshot, "pb_ratio"), (valuation, "pb_ratio"))))),
             (L("dividend_yield_label", "股息率"),
              cell(pct(div_yield),
                   L("week52_range_label", "52周区间"),
