@@ -324,6 +324,15 @@ def _financial_abstract_row(df: pd.DataFrame) -> Optional[pd.Series]:
         "净利润同比": ["净利润同比增长率", "归母净利润同比增长率", "归属净利润同比增长(%)", "归属母公司净利润增长率"],
         "净资产收益率": ["净资产收益率", "净资产收益率(加权)", "净资产收益率(%)", "净资产收益率(加权)(%)", "净资产收益率(ROE)"],
         "毛利率": ["销售毛利率", "毛利率", "销售毛利率(%)"],
+        # B 分组指标卡扩充（新浪财务摘要指标行，取不到为缺失）
+        "净利率": ["销售净利率", "净利率", "销售净利率(%)", "净利率(%)"],
+        "总资产收益率": ["总资产收益率", "总资产报酬率", "总资产收益率(%)", "总资产净利率"],
+        "货币资金": ["货币资金", "货币资金(元)", "现金及现金等价物", "现金及现金等价物余额"],
+        "资产负债率": ["资产负债率", "资产负债率(%)"],
+        "研发费用": ["研发费用", "研发费用(元)", "研究开发费用"],
+        "基本每股收益": ["基本每股收益", "每股收益", "基本每股收益(元)", "每股收益(元)"],
+        "每股净资产": ["每股净资产", "每股净资产(元)"],
+        "自由现金流": ["企业自由现金流量", "自由现金流", "自由现金流量", "股东自由现金流量"],
     }
     values = {"报告期": str(period)}
     for key, names in aliases.items():
@@ -415,11 +424,31 @@ class AkshareFundamentalAdapter:
                 operating_cash_flow = _safe_float(
                     _pick_by_keywords(row, ["经营活动产生的现金流量净额", "经营现金流", "经营活动现金流"])
                 )
+                def _row_float(key, keywords):
+                    if is_wide:
+                        return _safe_float(row.get(key))
+                    return _safe_float(_pick_by_keywords(row, keywords))
+
+                net_margin = _row_float("净利率", ["销售净利率", "净利率"])
+                roa = _row_float("总资产收益率", ["总资产收益率", "总资产报酬率", "总资产净利率"])
+                cash_equivalents = _row_float("货币资金", ["货币资金", "现金及现金等价物"])
+                debt_ratio = _row_float("资产负债率", ["资产负债率"])
+                research_expense = _row_float("研发费用", ["研发费用", "研究开发费用"])
+                eps = _row_float("基本每股收益", ["基本每股收益", "每股收益"])
+                book_value_per_share = _row_float("每股净资产", ["每股净资产"])
+                free_cash_flow = _row_float("自由现金流", ["自由现金流"])
+                research_ratio = (
+                    round(research_expense / revenue * 100.0, 4)
+                    if research_expense is not None and revenue
+                    else None
+                )
                 growth_payload = {
                     "revenue_yoy": revenue_yoy,
                     "net_profit_yoy": profit_yoy,
                     "roe": roe,
                     "gross_margin": gross_margin,
+                    "net_margin": net_margin,
+                    "roa": roa,
                 }
                 financial_report_payload = {
                     "report_date": report_date,
@@ -427,6 +456,17 @@ class AkshareFundamentalAdapter:
                     "net_profit_parent": net_profit_parent,
                     "operating_cash_flow": operating_cash_flow,
                     "roe": roe,
+                    "currency": "CNY",
+                    # B 分组指标卡扩充；市值/PE/PB/PS/52周由实时行情快照兜底
+                    "net_margin": net_margin,
+                    "roa": roa,
+                    "free_cash_flow": free_cash_flow,
+                    "cash_and_equivalents": cash_equivalents,
+                    "debt_ratio": debt_ratio,
+                    "research_expense": research_expense,
+                    "research_ratio": research_ratio,
+                    "eps": eps,
+                    "book_value_per_share": book_value_per_share,
                 }
                 if any(v is not None for k, v in financial_report_payload.items() if k != "report_date"):
                     result["earnings"]["financial_report"] = financial_report_payload

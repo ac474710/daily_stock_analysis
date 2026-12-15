@@ -2351,6 +2351,7 @@ class NotificationService(
                 "concept_bottom": [],
                 "institution": {},
                 "institution_status": None,
+                "market_snapshot": getattr(result, "market_snapshot", None) or {},
             }
 
         earnings_block = ctx.get("earnings") if isinstance(ctx.get("earnings"), dict) else {}
@@ -2394,6 +2395,7 @@ class NotificationService(
             "concept_bottom": concept_bottom,
             "institution": institution_data,
             "institution_status": institution_block.get("status"),
+            "market_snapshot": getattr(result, "market_snapshot", None) or {},
         }
 
     def _append_fundamental_blocks(self, lines: List[str], result: AnalysisResult) -> None:
@@ -2413,6 +2415,166 @@ class NotificationService(
         self._append_related_boards(lines, blocks, labels)
 
     def _append_financial_summary(
+        self,
+        lines: List[str],
+        blocks: Dict[str, Any],
+        labels: Dict[str, str],
+    ) -> None:
+        """B 分组指标卡版面；任何异常降级到旧版横表，绝不拖垮整轮推送。"""
+        try:
+            self._append_financial_summary_cards(lines, blocks, labels)
+        except Exception:  # noqa: BLE001 - fail-open to legacy layout
+            self._append_financial_summary_legacy(lines, blocks, labels)
+
+    @staticmethod
+    def _fin_num(value: Any) -> Optional[float]:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        return None if num != num else num
+
+    def _append_financial_summary_cards(
+        self,
+        lines: List[str],
+        blocks: Dict[str, Any],
+        labels: Dict[str, str],
+    ) -> None:
+        report = blocks.get("financial_report") or {}
+        growth = blocks.get("growth") or {}
+        dividend = blocks.get("dividend") or {}
+        snapshot = blocks.get("market_snapshot") or {}
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        currency = report.get("currency") if isinstance(report.get("currency"), str) else None
+        cap_currency = (
+            report.get("market_cap_currency")
+            or snapshot.get("quote_currency")
+            or dividend.get("currency")
+            or currency
+        )
+
+        def pick(*sources_keys):
+            for src, key in sources_keys:
+                if isinstance(src, dict) and src.get(key) is not None:
+                    return src.get(key)
+            return None
+
+        def amt(value, cur=currency):
+            text = self._format_amount_cn(value, cur)
+            return "—" if text == "N/A" else text
+
+        def pct(value, signed=False):
+            num = self._fin_num(value)
+            if num is None:
+                return "—"
+            return f"{num:+.2f}%" if signed else f"{num:.2f}%"
+
+        def ratio(value):
+            num = self._fin_num(value)
+            return "—" if num is None else f"{num:.2f}"
+
+        def per_share(value):
+            num = self._fin_num(value)
+            if num is None:
+                return "—"
+            suffix = self._CURRENCY_SUFFIX.get((currency or "").upper(), "元")
+            return f"{num:.2f} {suffix}"
+
+        def cell(main, sub_label, sub_value):
+            return f"{main}（{sub_label} {sub_value}）"
+
+        # 股息率：优先 dividend 块 TTM 口径，其次每股分红/现价
+        div_yield = pick((report, "dividend_yield_pct"), (dividend, "ttm_dividend_yield_pct"))
+        if div_yield is None:
+            ttm_cash = self._fin_num(dividend.get("ttm_cash_dividend_per_share"))
+            price = self._fin_num(snapshot.get("price_raw"))
+            if ttm_cash is not None and price:
+                div_yield = ttm_cash / price * 100.0
+
+        week52_low = pick((report, "week52_low"), (snapshot, "low_52w"))
+        week52_high = pick((report, "week52_high"), (snapshot, "high_52w"))
+        lo, hi = self._fin_num(week52_low), self._fin_num(week52_high)
+        week52 = f"{lo:.2f}–{hi:.2f}" if lo is not None and hi is not None else "—"
+
+        turnover = pick((report, "turnover_rate"), (snapshot, "turnover_rate_raw"))
+        if turnover is None and isinstance(snapshot.get("turnover_rate"), str):
+            turnover = snapshot.get("turnover_rate").rstrip("%")
+
+        def L(key, fallback):
+            return labels.get(key) or fallback
+
+        cards = [
+            (L("revenue_label", "营业收入"),
+             cell(amt(report.get("revenue")), L("yoy_label", "同比"),
+                  pct(growth.get("revenue_yoy"), signed=True))),
+            (L("net_profit_label", "归母净利润"),
+             cell(amt(report.get("net_profit_parent")), L("yoy_label", "同比"),
+                  pct(growth.get("net_profit_yoy"), signed=True))),
+            (L("gross_margin_label", "毛利率"),
+             cell(pct(pick((growth, "gross_margin"), (report, "gross_margin"))),
+                  L("net_margin_label", "净利率"),
+                  pct(pick((report, "net_margin"), (growth, "net_margin"))))),
+            (L("roe_label", "ROE"),
+             cell(pct(pick((report, "roe"), (growth, "roe"))),
+                  L("roa_label", "ROA"),
+                  pct(pick((report, "roa"), (growth, "roa"))))),
+            (L("operating_cash_flow_label", "经营现金流"),
+             cell(amt(report.get("operating_cash_flow")),
+                  L("free_cash_flow_label", "自由现金流"),
+                  amt(report.get("free_cash_flow")))),
+            (L("cash_equivalents_label", "现金及等价物"),
+             cell(amt(report.get("cash_and_equivalents")),
+                  L("debt_ratio_label", "资产负债率"),
+                  pct(report.get("debt_ratio")))),
+            (L("research_expense_label", "研发费用"),
+             cell(amt(report.get("research_expense")),
+                  L("research_ratio_label", "占营收"),
+                  pct(report.get("research_ratio")))),
+            (L("eps_label", "每股收益"),
+             cell(per_share(report.get("eps")),
+                  L("book_value_per_share_label", "每股净资产"),
+                  per_share(report.get("book_value_per_share")))),
+            (L("market_cap_label", "总市值"),
+             cell(amt(pick((report, "market_cap"), (snapshot, "total_mv")), cap_currency),
+                  L("float_market_cap_label", "流通市值"),
+                  amt(pick((report, "float_market_cap"), (snapshot, "circ_mv")), cap_currency))),
+            (L("pe_ttm_label", "PE(TTM)"),
+             cell(ratio(pick((report, "pe_ttm"), (snapshot, "pe_ratio"))),
+                  L("turnover_rate_fin_label", "换手率"),
+                  pct(turnover))),
+            (L("ps_ttm_label", "PS(TTM)"),
+             cell(ratio(report.get("ps_ttm")),
+                  L("pb_label", "PB"),
+                  ratio(pick((report, "pb"), (snapshot, "pb_ratio"))))),
+            (L("dividend_yield_label", "股息率"),
+             cell(pct(div_yield),
+                  L("week52_range_label", "52周区间"),
+                  week52)),
+        ]
+        if all(v.startswith("—") for _, v in cards):
+            return
+
+        heading = f"### 💼 {labels['financial_summary_heading']}"
+        meta = []
+        report_date = self._format_text(report.get("report_date"))
+        if report_date != "N/A":
+            meta.append(f"{L('report_date_label', '报告期')} {report_date}")
+        if currency:
+            meta.append(self._CURRENCY_SUFFIX.get(currency.upper(), currency))
+        if meta:
+            heading += "（" + " · ".join(meta) + "）"
+
+        metric = L("metric_label", "指标")
+        value = L("value_label", "数值")
+        lines.extend([heading, "", f"| {metric} | {value} | {metric} | {value} | {metric} | {value} |",
+                      "|:---|---:|:---|---:|:---|---:|"])
+        for i in range(0, 12, 3):
+            row = cards[i:i + 3]
+            lines.append("| " + " | ".join(f"{k} | {v}" for k, v in row) + " |")
+        lines.append("")
+
+    def _append_financial_summary_legacy(
         self,
         lines: List[str],
         blocks: Dict[str, Any],

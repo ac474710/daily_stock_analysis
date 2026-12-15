@@ -1784,6 +1784,40 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         self.assertNotIn("| 板块 | 类型 | 板块表现 | 板块涨跌幅 |", out)
 
     @mock.patch("src.notification.get_config")
+    def test_financial_summary_b_card_layout(self, mock_get_config: mock.MagicMock):
+        """B 分组指标卡：12 指标、副指标、缺失显示 —、估值走快照兜底。"""
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="000568", name="泸州老窖", sentiment_score=70,
+            trend_prediction="看多", operation_advice="持有", analysis_summary="稳健",
+        )
+        ctx = self._make_fundamental_context()
+        ctx["earnings"]["data"]["financial_report"].update({
+            "currency": "CNY", "net_margin": 26.7, "roa": 9.1,
+            "cash_and_equivalents": 2.0e9, "debt_ratio": 28.0,
+            "eps": 2.4, "book_value_per_share": 18.0,
+        })
+        result.fundamental_context = ctx
+        result.market_snapshot = {
+            "price_raw": 90.0, "pe_ratio": 18.5, "pb_ratio": 5.0,
+            "total_mv": 1.1e11, "circ_mv": 1.1e11, "turnover_rate_raw": 0.8,
+            "high_52w": 110.0, "low_52w": 70.0, "quote_currency": "CNY",
+        }
+        out = service.generate_single_stock_report(result)
+        self.assertIn("财务摘要（报告期 2024-09-30 · 元）", out)
+        self.assertIn("| 指标 | 数值 | 指标 | 数值 | 指标 | 数值 |", out)
+        for label in ("营业收入", "归母净利润", "毛利率", "ROE", "经营现金流",
+                      "现金及等价物", "研发费用", "每股收益", "总市值",
+                      "PE(TTM)", "PS(TTM)", "股息率"):
+            self.assertIn(label, out)
+        self.assertIn("1100.00 亿元", out)          # 总市值（快照兜底）
+        self.assertIn("PE(TTM) | 18.50（换手率 0.80%）", out)
+        self.assertIn("研发费用 | —（占营收 —）", out)  # 缺失不编造
+        self.assertIn("52周区间 70.00–110.00", out)
+        self.assertNotIn("示例", out)
+
+    @mock.patch("src.notification.get_config")
     def test_related_boards_uses_concept_rankings_for_concept_boards(
         self, mock_get_config: mock.MagicMock
     ):

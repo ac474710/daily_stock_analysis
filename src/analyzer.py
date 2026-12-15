@@ -5953,6 +5953,17 @@ Output the complete Decision Dashboard in JSON format."""
                 "volume_ratio": realtime.get('volume_ratio', 'N/A'),
                 "turnover_rate": self._format_percent(realtime.get('turnover_rate')),
                 "source": getattr(realtime.get('source'), 'value', realtime.get('source', 'N/A')),
+                # Raw valuation fields for the B-layout financial summary;
+                # additive only, existing formatted keys unchanged.
+                "price_raw": realtime.get('price'),
+                "turnover_rate_raw": realtime.get('turnover_rate'),
+                "pe_ratio": realtime.get('pe_ratio'),
+                "pb_ratio": realtime.get('pb_ratio'),
+                "total_mv": realtime.get('total_mv'),
+                "circ_mv": realtime.get('circ_mv'),
+                "high_52w": realtime.get('high_52w'),
+                "low_52w": realtime.get('low_52w'),
+                "quote_currency": realtime.get('currency'),
             })
 
         return snapshot

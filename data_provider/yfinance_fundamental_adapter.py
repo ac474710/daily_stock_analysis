@@ -51,6 +51,18 @@ _CASHFLOW_OP_KEYS = (
     "Cash Flow From Continuing Operating Activities",
     "Total Cash From Operating Activities",
 )
+_INCOME_RD_KEYS = ("Research And Development", "ResearchAndDevelopment")
+_BALANCE_CASH_KEYS = (
+    "Cash And Cash Equivalents",
+    "Cash Cash Equivalents And Short Term Investments",
+    "CashAndCashEquivalents",
+)
+_BALANCE_ASSETS_KEYS = ("Total Assets", "TotalAssets")
+_BALANCE_LIABILITIES_KEYS = (
+    "Total Liabilities Net Minority Interest",
+    "Total Liabilities",
+    "TotalLiabilitiesNetMinorityInterest",
+)
 
 
 def _safe_float(value: Any) -> Optional[float]:
@@ -210,6 +222,8 @@ class YfinanceFundamentalAdapter:
             "net_profit_yoy": _ratio_to_pct(info.get("earningsGrowth")),
             "roe": _ratio_to_pct(info.get("returnOnEquity")),
             "gross_margin": _ratio_to_pct(info.get("grossMargins")),
+            "net_margin": _ratio_to_pct(info.get("profitMargins")),
+            "roa": _ratio_to_pct(info.get("returnOnAssets")),
         }
         if any(v is not None for v in growth_payload.values()):
             result["growth"] = growth_payload
@@ -222,6 +236,7 @@ class YfinanceFundamentalAdapter:
         operating_cash_flow_latest: Optional[float] = None
         revenue_row = None
         net_profit_row = None
+        research_expense_latest: Optional[float] = None
 
         try:
             income_df = ticker.quarterly_income_stmt
@@ -242,6 +257,7 @@ class YfinanceFundamentalAdapter:
             net_profit_row = _pick_row(income_df, _INCOME_NET_PROFIT_KEYS)
             revenue_latest = _latest_value(revenue_row)
             net_profit_latest = _latest_value(net_profit_row)
+            research_expense_latest = _latest_value(_pick_row(income_df, _INCOME_RD_KEYS))
 
         try:
             cashflow_df = ticker.quarterly_cashflow
@@ -275,6 +291,40 @@ class YfinanceFundamentalAdapter:
         if any(v is not None for v in growth_payload.values()):
             result["growth"] = growth_payload
 
+        # Balance sheet (best-effort): cash & equivalents + debt ratio.
+        cash_equivalents = _safe_float(info.get("totalCash"))
+        debt_ratio = None
+        try:
+            balance_df = ticker.quarterly_balance_sheet
+        except Exception as exc:
+            result["errors"].append(f"quarterly_balance_sheet:{type(exc).__name__}")
+            balance_df = None
+        if balance_df is not None and not balance_df.empty:
+            bs_cash = _latest_value(_pick_row(balance_df, _BALANCE_CASH_KEYS))
+            if bs_cash is not None:
+                cash_equivalents = bs_cash
+            total_assets = _latest_value(_pick_row(balance_df, _BALANCE_ASSETS_KEYS))
+            total_liabilities = _latest_value(_pick_row(balance_df, _BALANCE_LIABILITIES_KEYS))
+            if total_assets and total_liabilities is not None:
+                debt_ratio = round(total_liabilities / total_assets * 100.0, 4)
+
+        latest_price_for_cap = (
+            _safe_float(info.get("currentPrice"))
+            or _safe_float(info.get("regularMarketPrice"))
+            or _safe_float(info.get("previousClose"))
+        )
+        float_shares = _safe_float(info.get("floatShares"))
+        float_market_cap = (
+            float_shares * latest_price_for_cap
+            if float_shares is not None and latest_price_for_cap is not None
+            else None
+        )
+        research_ratio = (
+            round(research_expense_latest / revenue_latest * 100.0, 4)
+            if research_expense_latest is not None and revenue_latest
+            else None
+        )
+
         financial_report = {
             "report_date": report_date,
             "revenue": revenue_latest,
@@ -282,6 +332,24 @@ class YfinanceFundamentalAdapter:
             "operating_cash_flow": operating_cash_flow_latest,
             "roe": growth_payload.get("roe"),
             "currency": financial_currency,
+            # B 分组指标卡扩充字段（全部来自同一次 info/报表调用，缺失为 None）
+            "net_margin": growth_payload.get("net_margin"),
+            "roa": growth_payload.get("roa"),
+            "free_cash_flow": _safe_float(info.get("freeCashflow")),
+            "cash_and_equivalents": cash_equivalents,
+            "debt_ratio": debt_ratio,
+            "research_expense": research_expense_latest,
+            "research_ratio": research_ratio,
+            "eps": _safe_float(info.get("trailingEps")),
+            "book_value_per_share": _safe_float(info.get("bookValue")),
+            "market_cap": _safe_float(info.get("marketCap")),
+            "float_market_cap": float_market_cap,
+            "market_cap_currency": dividend_currency,
+            "pe_ttm": _safe_float(info.get("trailingPE")),
+            "ps_ttm": _safe_float(info.get("priceToSalesTrailing12Months")),
+            "pb": _safe_float(info.get("priceToBook")),
+            "week52_low": _safe_float(info.get("fiftyTwoWeekLow")),
+            "week52_high": _safe_float(info.get("fiftyTwoWeekHigh")),
         }
         if any(v is not None and v != "" for v in financial_report.values()):
             result.setdefault("earnings", {})["financial_report"] = financial_report
