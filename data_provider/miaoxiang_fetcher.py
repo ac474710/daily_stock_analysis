@@ -332,7 +332,7 @@ class MiaoxiangFetcher(BaseFetcher):
             "errors": [],
         }
         stock_code = normalize_stock_code(stock_code)
-        if _is_etf_code(stock_code):
+        if _is_non_cn_request(stock_code) or _is_etf_code(stock_code):
             return result
 
         try:

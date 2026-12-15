@@ -657,7 +657,7 @@ class TestSupplementRuntimeContracts:
         assert supplement(manager, "600519", 1)["stock_flow"]["main_net_inflow"] == 1_000_000
         assert len(http_calls) == 2  # One abandoned call, then one fresh call after actual exit.
 
-    def test_cn_daily_route_skips_mx_before_calls_and_telemetry(self, monkeypatch):
+    def test_cn_daily_route_tries_mx_then_falls_back(self, monkeypatch):
         from types import SimpleNamespace
         import pandas as pd
 
@@ -665,11 +665,11 @@ class TestSupplementRuntimeContracts:
         started = []
         fetcher = MiaoxiangFetcher(api_key="test-key", priority=0)
 
-        def unsupported_daily(**kwargs):
+        def failing_daily(**kwargs):
             calls.append(kwargs)
-            raise AssertionError("supplement-only provider entered daily route")
+            raise DataFetchError("miaoxiang daily unavailable in fixture")
 
-        monkeypatch.setattr(fetcher, "get_daily_data", unsupported_daily)
+        monkeypatch.setattr(fetcher, "get_daily_data", failing_daily)
         monkeypatch.setattr("data_provider.base.record_provider_run_started", lambda **kwargs: started.append(kwargs))
         monkeypatch.setattr("data_provider.base.record_provider_run", lambda **kwargs: None)
         healthy = SimpleNamespace(name="CnDailyFixture", priority=1,
@@ -678,8 +678,12 @@ class TestSupplementRuntimeContracts:
         try:
             frame, source = manager.get_daily_data("600519")
             assert source == "CnDailyFixture" and not frame.empty
-            assert calls == []
-            assert [entry["provider"] for entry in started] == ["CnDailyFixture"]
+            # Miaoxiang is in the CN daily chain (after Hithink in prod);
+            # here priority=0 puts it first, failure falls back.
+            assert len(calls) == 1 and calls[0]["stock_code"] == "600519"
+            assert [entry["provider"] for entry in started] == [
+                "MiaoxiangFetcher", "CnDailyFixture",
+            ]
         finally:
             DataFetcherManager.reset_daily_source_health()
 

@@ -120,17 +120,17 @@ class IndexRealtimeRoutingTestCase(unittest.TestCase):
         self.assertEqual(
             akshare.calls, [("sh000016", "tencent"), ("sh000016", "sina")]
         )
-        self.assertEqual(efinance.calls, ["sh000016"])
+        self.assertEqual(efinance.calls, [])  # efinance removed from index chain
         self.assertEqual(tickflow.calls, ["000016.SH"])
 
-    def test_csi_index_uses_efinance_only(self):
+    def test_csi_index_no_longer_uses_efinance(self):
         akshare = _FakeAkshareFetcher()
         efinance = _FakeEfinanceFetcher()
         manager = self._manager([efinance, akshare, _FakeTickFlowFetcher()])
         with patch("src.config.get_config", return_value=self._config()):
             quote = manager.get_realtime_quote("csi930955")
         self.assertIsNone(quote)
-        self.assertEqual(efinance.calls, ["csi930955"])
+        self.assertEqual(efinance.calls, [])
         self.assertEqual(akshare.calls, [])
 
     def test_us_index_does_not_fallback_to_longbridge(self):

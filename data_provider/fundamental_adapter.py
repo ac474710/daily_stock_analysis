@@ -468,7 +468,7 @@ class AkshareFundamentalAdapter:
                     "eps": eps,
                     "book_value_per_share": book_value_per_share,
                 }
-                if any(v is not None for k, v in financial_report_payload.items() if k != "report_date"):
+                if any(v is not None for k, v in financial_report_payload.items() if k not in ("report_date", "currency")):
                     result["earnings"]["financial_report"] = financial_report_payload
                 if any(v is not None for v in growth_payload.values()):
                     result["growth"] = growth_payload

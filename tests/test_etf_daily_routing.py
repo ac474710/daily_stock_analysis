@@ -102,7 +102,8 @@ def test_efinance_etf_code_variants_use_sh_secid() -> None:
         assert call.call_args.kwargs["stock_codes"] == "1.563230"
 
 
-def test_akshare_etf_uses_fund_etf_hist_em() -> None:
+def test_akshare_etf_daily_unavailable_after_eastmoney_removal() -> None:
+    """ETF 日线原走东财 fund_etf_hist_em，已移除：抛错降级且不调用东财。"""
     fetcher = _make_akshare_fetcher()
     fake_akshare = types.SimpleNamespace(fund_etf_hist_em=MagicMock(return_value=_history_frame()))
 
@@ -110,16 +111,10 @@ def test_akshare_etf_uses_fund_etf_hist_em() -> None:
         with patch.object(fetcher, "_set_random_user_agent"), patch.object(
             fetcher, "_enforce_rate_limit"
         ):
-            df = fetcher._fetch_raw_data("563230", "2026-01-01", "2026-01-05")
+            with pytest.raises(DataFetchError, match="已移除"):
+                fetcher._fetch_raw_data("563230", "2026-01-01", "2026-01-05")
 
-    assert df is not None
-    fake_akshare.fund_etf_hist_em.assert_called_once_with(
-        symbol="563230",
-        period="daily",
-        start_date="20260101",
-        end_date="20260105",
-        adjust="qfq",
-    )
+    fake_akshare.fund_etf_hist_em.assert_not_called()
 
 
 def test_manager_normalizes_prefixed_etf_before_efinance_secid_route() -> None:

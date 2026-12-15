@@ -443,10 +443,14 @@ def test_financial_abstract_wide_table_uses_latest_period_and_exact_metrics(monk
     })
     monkeypatch.setitem(sys.modules, "akshare", SimpleNamespace(stock_financial_abstract=lambda symbol: table))
     result = AkshareFundamentalAdapter().get_fundamental_bundle("600519")
-    assert result["growth"] == {"revenue_yoy": 0, "net_profit_yoy": -5, "roe": 12, "gross_margin": 30}
+    assert result["growth"] == {"revenue_yoy": 0, "net_profit_yoy": -5, "roe": 12, "gross_margin": 30, "net_margin": None, "roa": None}
     assert result["earnings"]["financial_report"] == {
         "report_date": "2026-06-30", "revenue": 1000, "net_profit_parent": 120,
-        "operating_cash_flow": 80, "roe": 12,
+        "operating_cash_flow": 80, "roe": 12, "currency": "CNY",
+        "net_margin": None, "roa": None, "free_cash_flow": None,
+        "cash_and_equivalents": None, "debt_ratio": None,
+        "research_expense": None, "research_ratio": None,
+        "eps": None, "book_value_per_share": None,
     }
     assert result["status"] == "partial"
     assert result["source_chain"] == ["growth:stock_financial_abstract"]
