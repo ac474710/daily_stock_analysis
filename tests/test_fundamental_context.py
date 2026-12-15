@@ -95,7 +95,10 @@ class TestFundamentalContext(unittest.TestCase):
                     patch.object(manager, "get_board_context", return_value=block):
                 manager.get_fundamental_context("600519", **({"realtime_quote": None} if reuse else {}))
             budgets.append(flow.call_args.kwargs["budget_seconds"])
-            self.assertEqual(fetch_bundle.call_count, int(reuse))
+            # Core (financial+dividend) and optional (forecast+institution)
+            # sections are fetched separately so an optional timeout cannot
+            # discard the financial report.
+            self.assertEqual(fetch_bundle.call_count, int(reuse) * 2)
         self.assertEqual(budgets[0], 0)
         self.assertGreater(budgets[1], 0)
 
