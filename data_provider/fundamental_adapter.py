@@ -378,10 +378,20 @@ class AkshareFundamentalAdapter:
                 continue
         return None, None, errors
 
-    def get_fundamental_bundle(self, stock_code: str) -> Dict[str, Any]:
+    def get_fundamental_bundle(self, stock_code: str, sections: Optional[set] = None) -> Dict[str, Any]:
         """
         Return normalized fundamental blocks from AkShare with partial tolerance.
+
+        ``sections`` optionally restricts which blocks run (subset of
+        {"financial", "forecast", "dividend", "institution"}). Callers with a
+        hard stage budget should fetch the core {"financial", "dividend"}
+        sections separately from the optional market-wide Eastmoney-backed
+        {"forecast", "institution"} sections: the latter paginate the whole
+        A-share market and routinely exceed the budget on overseas runners,
+        and an all-or-nothing timeout would discard an already-fetched
+        financial report (2026-12-15: 000568 financial summary vanished).
         """
+        _sections = sections if sections is not None else {"financial", "forecast", "dividend", "institution"}
         result: Dict[str, Any] = {
             "status": "not_supported",
             "growth": {},
@@ -399,149 +409,153 @@ class AkshareFundamentalAdapter:
         stock_code = _normalize_code(stock_code)
         report_dates = _recent_report_dates()
 
-        # Financial indicators
-        fin_df, fin_source, fin_errors = self._call_df_candidates([
-            ("stock_financial_abstract", {"symbol": stock_code}),
-            ("stock_financial_analysis_indicator", {"symbol": stock_code}),
-            ("stock_financial_analysis_indicator", {}),
-        ])
-        result["errors"].extend(fin_errors)
-        if fin_df is not None:
-            row = _financial_abstract_row(fin_df) if "指标" in fin_df else _extract_latest_row(fin_df, stock_code)
-            if row is not None:
-                revenue_yoy = _safe_float(_pick_by_keywords(row, ["营业收入同比", "营收同比", "收入同比", "同比增长"]))
-                profit_yoy = _safe_float(_pick_by_keywords(row, ["净利润同比", "净利同比", "归母净利润同比"]))
-                roe = _safe_float(_pick_by_keywords(row, ["净资产收益率", "ROE", "净资产收益"]))
-                gross_margin = _safe_float(_pick_by_keywords(row, ["毛利率"]))
-                report_date = _normalize_report_date(_pick_by_keywords(row, _DIVIDEND_KEYWORD_MAP["report_date"]))
-                is_wide = "指标" in fin_df
-                revenue = _safe_float(
-                    row.get("营业总收入") if is_wide else _pick_by_keywords(row, ["营业总收入", "营业收入", "营收"])
-                )
-                net_profit_parent = _safe_float(
-                    row.get("归母净利润") if is_wide else _pick_by_keywords(row, ["归母净利润", "母公司股东净利润", "净利润"])
-                )
-                operating_cash_flow = _safe_float(
-                    _pick_by_keywords(row, ["经营活动产生的现金流量净额", "经营现金流", "经营活动现金流"])
-                )
-                def _row_float(key, keywords):
-                    if is_wide:
-                        return _safe_float(row.get(key))
-                    return _safe_float(_pick_by_keywords(row, keywords))
+        if "financial" in _sections:
+            # Financial indicators
+            fin_df, fin_source, fin_errors = self._call_df_candidates([
+                ("stock_financial_abstract", {"symbol": stock_code}),
+                ("stock_financial_analysis_indicator", {"symbol": stock_code}),
+                ("stock_financial_analysis_indicator", {}),
+            ])
+            result["errors"].extend(fin_errors)
+            if fin_df is not None:
+                row = _financial_abstract_row(fin_df) if "指标" in fin_df else _extract_latest_row(fin_df, stock_code)
+                if row is not None:
+                    revenue_yoy = _safe_float(_pick_by_keywords(row, ["营业收入同比", "营收同比", "收入同比", "同比增长"]))
+                    profit_yoy = _safe_float(_pick_by_keywords(row, ["净利润同比", "净利同比", "归母净利润同比"]))
+                    roe = _safe_float(_pick_by_keywords(row, ["净资产收益率", "ROE", "净资产收益"]))
+                    gross_margin = _safe_float(_pick_by_keywords(row, ["毛利率"]))
+                    report_date = _normalize_report_date(_pick_by_keywords(row, _DIVIDEND_KEYWORD_MAP["report_date"]))
+                    is_wide = "指标" in fin_df
+                    revenue = _safe_float(
+                        row.get("营业总收入") if is_wide else _pick_by_keywords(row, ["营业总收入", "营业收入", "营收"])
+                    )
+                    net_profit_parent = _safe_float(
+                        row.get("归母净利润") if is_wide else _pick_by_keywords(row, ["归母净利润", "母公司股东净利润", "净利润"])
+                    )
+                    operating_cash_flow = _safe_float(
+                        _pick_by_keywords(row, ["经营活动产生的现金流量净额", "经营现金流", "经营活动现金流"])
+                    )
+                    def _row_float(key, keywords):
+                        if is_wide:
+                            return _safe_float(row.get(key))
+                        return _safe_float(_pick_by_keywords(row, keywords))
 
-                net_margin = _row_float("净利率", ["销售净利率", "净利率"])
-                roa = _row_float("总资产收益率", ["总资产收益率", "总资产报酬率", "总资产净利率"])
-                cash_equivalents = _row_float("货币资金", ["货币资金", "现金及现金等价物"])
-                debt_ratio = _row_float("资产负债率", ["资产负债率"])
-                research_expense = _row_float("研发费用", ["研发费用", "研究开发费用"])
-                eps = _row_float("基本每股收益", ["基本每股收益", "每股收益"])
-                book_value_per_share = _row_float("每股净资产", ["每股净资产"])
-                free_cash_flow = _row_float("自由现金流", ["自由现金流"])
-                research_ratio = (
-                    round(research_expense / revenue * 100.0, 4)
-                    if research_expense is not None and revenue
-                    else None
-                )
-                growth_payload = {
-                    "revenue_yoy": revenue_yoy,
-                    "net_profit_yoy": profit_yoy,
-                    "roe": roe,
-                    "gross_margin": gross_margin,
-                    "net_margin": net_margin,
-                    "roa": roa,
-                }
-                financial_report_payload = {
-                    "report_date": report_date,
-                    "revenue": revenue,
-                    "net_profit_parent": net_profit_parent,
-                    "operating_cash_flow": operating_cash_flow,
-                    "roe": roe,
-                    "currency": "CNY",
-                    # B 分组指标卡扩充；市值/PE/PB/PS/52周由实时行情快照兜底
-                    "net_margin": net_margin,
-                    "roa": roa,
-                    "free_cash_flow": free_cash_flow,
-                    "cash_and_equivalents": cash_equivalents,
-                    "debt_ratio": debt_ratio,
-                    "research_expense": research_expense,
-                    "research_ratio": research_ratio,
-                    "eps": eps,
-                    "book_value_per_share": book_value_per_share,
-                }
-                if any(v is not None for k, v in financial_report_payload.items() if k not in ("report_date", "currency")):
-                    result["earnings"]["financial_report"] = financial_report_payload
-                if any(v is not None for v in growth_payload.values()):
-                    result["growth"] = growth_payload
-                if result["growth"] or result["earnings"].get("financial_report"):
-                    result["source_chain"].append(f"growth:{fin_source}")
+                    net_margin = _row_float("净利率", ["销售净利率", "净利率"])
+                    roa = _row_float("总资产收益率", ["总资产收益率", "总资产报酬率", "总资产净利率"])
+                    cash_equivalents = _row_float("货币资金", ["货币资金", "现金及现金等价物"])
+                    debt_ratio = _row_float("资产负债率", ["资产负债率"])
+                    research_expense = _row_float("研发费用", ["研发费用", "研究开发费用"])
+                    eps = _row_float("基本每股收益", ["基本每股收益", "每股收益"])
+                    book_value_per_share = _row_float("每股净资产", ["每股净资产"])
+                    free_cash_flow = _row_float("自由现金流", ["自由现金流"])
+                    research_ratio = (
+                        round(research_expense / revenue * 100.0, 4)
+                        if research_expense is not None and revenue
+                        else None
+                    )
+                    growth_payload = {
+                        "revenue_yoy": revenue_yoy,
+                        "net_profit_yoy": profit_yoy,
+                        "roe": roe,
+                        "gross_margin": gross_margin,
+                        "net_margin": net_margin,
+                        "roa": roa,
+                    }
+                    financial_report_payload = {
+                        "report_date": report_date,
+                        "revenue": revenue,
+                        "net_profit_parent": net_profit_parent,
+                        "operating_cash_flow": operating_cash_flow,
+                        "roe": roe,
+                        "currency": "CNY",
+                        # B 分组指标卡扩充；市值/PE/PB/PS/52周由实时行情快照兜底
+                        "net_margin": net_margin,
+                        "roa": roa,
+                        "free_cash_flow": free_cash_flow,
+                        "cash_and_equivalents": cash_equivalents,
+                        "debt_ratio": debt_ratio,
+                        "research_expense": research_expense,
+                        "research_ratio": research_ratio,
+                        "eps": eps,
+                        "book_value_per_share": book_value_per_share,
+                    }
+                    if any(v is not None for k, v in financial_report_payload.items() if k not in ("report_date", "currency")):
+                        result["earnings"]["financial_report"] = financial_report_payload
+                    if any(v is not None for v in growth_payload.values()):
+                        result["growth"] = growth_payload
+                    if result["growth"] or result["earnings"].get("financial_report"):
+                        result["source_chain"].append(f"growth:{fin_source}")
 
-        # Earnings forecast
-        forecast_df, forecast_source, forecast_errors = self._call_df_candidates([
-            ("stock_yjyg_em", {"date": report_date})
-            for report_date in report_dates
-        ], stock_code=stock_code)
-        result["errors"].extend(forecast_errors)
-        if forecast_df is not None:
-            row = _extract_latest_row(forecast_df, stock_code)
-            if row is not None:
-                summary = _earnings_forecast_summary(row)
-                if summary:
-                    result["earnings"]["forecast_summary"] = summary
-                    result["source_chain"].append(f"earnings_forecast:{forecast_source}")
+        if "forecast" in _sections:
+            # Earnings forecast
+            forecast_df, forecast_source, forecast_errors = self._call_df_candidates([
+                ("stock_yjyg_em", {"date": report_date})
+                for report_date in report_dates
+            ], stock_code=stock_code)
+            result["errors"].extend(forecast_errors)
+            if forecast_df is not None:
+                row = _extract_latest_row(forecast_df, stock_code)
+                if row is not None:
+                    summary = _earnings_forecast_summary(row)
+                    if summary:
+                        result["earnings"]["forecast_summary"] = summary
+                        result["source_chain"].append(f"earnings_forecast:{forecast_source}")
 
-        # Earnings quick report
-        quick_df, quick_source, quick_errors = self._call_df_candidates([
-            ("stock_yjkb_em", {"date": report_date})
-            for report_date in report_dates
-        ], stock_code=stock_code)
-        result["errors"].extend(quick_errors)
-        if quick_df is not None:
-            row = _extract_latest_row(quick_df, stock_code)
-            if row is not None:
-                summary = _earnings_quick_summary(row)
-                if summary:
-                    result["earnings"]["quick_report_summary"] = summary
-                    result["source_chain"].append(f"earnings_quick:{quick_source}")
+            # Earnings quick report
+            quick_df, quick_source, quick_errors = self._call_df_candidates([
+                ("stock_yjkb_em", {"date": report_date})
+                for report_date in report_dates
+            ], stock_code=stock_code)
+            result["errors"].extend(quick_errors)
+            if quick_df is not None:
+                row = _extract_latest_row(quick_df, stock_code)
+                if row is not None:
+                    summary = _earnings_quick_summary(row)
+                    if summary:
+                        result["earnings"]["quick_report_summary"] = summary
+                        result["source_chain"].append(f"earnings_quick:{quick_source}")
 
-        # Dividend details (cash dividend, pre-tax)
-        dividend_df, dividend_source, dividend_errors = self._call_df_candidates([
-            ("stock_fhps_detail_em", {"symbol": stock_code}),
-            ("stock_history_dividend_detail", {"symbol": stock_code, "indicator": "分红", "date": ""}),
-            ("stock_dividend_cninfo", {"symbol": stock_code}),
-        ])
-        result["errors"].extend(dividend_errors)
-        if dividend_df is not None:
-            dividend_payload = _build_dividend_payload(dividend_df, stock_code, max_events=5)
-            if dividend_payload:
-                result["earnings"]["dividend"] = dividend_payload
-                result["source_chain"].append(f"dividend:{dividend_source}")
+        if "dividend" in _sections:
+            # Dividend details (cash dividend, pre-tax)
+            dividend_df, dividend_source, dividend_errors = self._call_df_candidates([
+                ("stock_history_dividend_detail", {"symbol": stock_code, "indicator": "分红", "date": ""}),
+                ("stock_dividend_cninfo", {"symbol": stock_code}),
+                ("stock_fhps_detail_em", {"symbol": stock_code}),
+            ])
+            result["errors"].extend(dividend_errors)
+            if dividend_df is not None:
+                dividend_payload = _build_dividend_payload(dividend_df, stock_code, max_events=5)
+                if dividend_payload:
+                    result["earnings"]["dividend"] = dividend_payload
+                    result["source_chain"].append(f"dividend:{dividend_source}")
 
-        # Institution / top shareholders
-        inst_df, inst_source, inst_errors = self._call_df_candidates([
-            ("stock_institute_hold", {
-                "symbol": f"{report_date[:4]}{int(report_date[4:6]) // 3}",
-            })
-            for report_date in report_dates
-        ], stock_code=stock_code)
-        result["errors"].extend(inst_errors)
-        if inst_df is not None:
-            row = _extract_latest_row(inst_df, stock_code)
-            if row is not None:
-                inst_change = _safe_float(_pick_by_keywords(row, ["增减", "变化", "变动", "持股变化"]))
-                result["institution"]["institution_holding_change"] = inst_change
-                result["source_chain"].append(f"institution:{inst_source}")
+        if "institution" in _sections:
+            # Institution / top shareholders
+            inst_df, inst_source, inst_errors = self._call_df_candidates([
+                ("stock_institute_hold", {
+                    "symbol": f"{report_date[:4]}{int(report_date[4:6]) // 3}",
+                })
+                for report_date in report_dates
+            ], stock_code=stock_code)
+            result["errors"].extend(inst_errors)
+            if inst_df is not None:
+                row = _extract_latest_row(inst_df, stock_code)
+                if row is not None:
+                    inst_change = _safe_float(_pick_by_keywords(row, ["增减", "变化", "变动", "持股变化"]))
+                    result["institution"]["institution_holding_change"] = inst_change
+                    result["source_chain"].append(f"institution:{inst_source}")
 
-        top10_df, top10_source, top10_errors = self._call_df_candidates([
-            ("stock_gdfx_top_10_em", {"symbol": shareholder_symbol, "date": report_date})
-            for report_date in report_dates
-        ])
-        result["errors"].extend(top10_errors)
-        if top10_df is not None:
-            row = _extract_latest_row(top10_df, stock_code)
-            if row is not None:
-                holder_change = _safe_float(_pick_by_keywords(row, ["增减", "变化", "持股变化", "变动"]))
-                result["institution"]["top10_holder_change"] = holder_change
-                result["source_chain"].append(f"top10:{top10_source}")
+            top10_df, top10_source, top10_errors = self._call_df_candidates([
+                ("stock_gdfx_top_10_em", {"symbol": shareholder_symbol, "date": report_date})
+                for report_date in report_dates
+            ])
+            result["errors"].extend(top10_errors)
+            if top10_df is not None:
+                row = _extract_latest_row(top10_df, stock_code)
+                if row is not None:
+                    holder_change = _safe_float(_pick_by_keywords(row, ["增减", "变化", "持股变化", "变动"]))
+                    result["institution"]["top10_holder_change"] = holder_change
+                    result["source_chain"].append(f"top10:{top10_source}")
 
         has_content = bool(result["growth"] or result["earnings"] or result["institution"])
         result["status"] = "partial" if has_content else "not_supported"
