@@ -1817,6 +1817,27 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         self.assertIn("52周区间 70.00–110.00", out)
         self.assertNotIn("示例", out)
 
+
+    @mock.patch("src.notification.get_config")
+    def test_financial_summary_valuation_block_fallback(self, mock_get_config: mock.MagicMock):
+        """Snapshot without valuation (Miaoxiang) falls back to valuation block."""
+        mock_get_config.return_value = _make_config(report_renderer_enabled=False)
+        service = NotificationService()
+        result = AnalysisResult(
+            code="000568", name="泸州老窖", sentiment_score=70,
+            trend_prediction="看多", operation_advice="持有", analysis_summary="稳健",
+        )
+        ctx = self._make_fundamental_context()
+        ctx["valuation"] = {"status": "partial", "data": {
+            "pe_ratio": 12.3, "pb_ratio": 3.4,
+            "total_mv": 1.3e11, "circ_mv": 1.3e11,
+        }}
+        result.fundamental_context = ctx
+        result.market_snapshot = {"price_raw": 90.0, "turnover_rate_raw": 0.8}
+        out = service.generate_single_stock_report(result)
+        self.assertIn("1300.00 亿元", out)
+        self.assertIn("PE(TTM) | 12.30（换手率 0.80%）", out)
+
     @mock.patch("src.notification.get_config")
     def test_related_boards_uses_concept_rankings_for_concept_boards(
         self, mock_get_config: mock.MagicMock
