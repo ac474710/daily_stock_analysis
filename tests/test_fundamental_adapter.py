@@ -201,6 +201,66 @@ class TestFundamentalAdapter(unittest.TestCase):
         payload = _build_dividend_payload(df, stock_code="600519")
         self.assertEqual(payload, {})
 
+    def test_build_dividend_payload_sina_per_ten_shares_column(self) -> None:
+        """Sina 派息(税前)(元) is per 10 shares; 预案 rows must not count.
+
+        Regression: 2026-12-16 000568 B-card 股息率 blank because the bare
+        Sina column matched no per-share keyword.
+        """
+        now = datetime.now()
+        recent = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+        recent2 = (now - timedelta(days=200)).strftime("%Y-%m-%d")
+        df = pd.DataFrame(
+            {
+                "公告日期": [recent, recent2, recent],
+                "送股(股)": [0, 0, 0],
+                "转增(股)": [0, 0, 0],
+                "派息(税前)(元)": [44.171215, 13.58, 99.0],
+                "进度": ["实施", "实施", "预案"],
+                "除权除息日": [recent, recent2, "--"],
+                "股权登记日": [recent, recent2, "--"],
+            }
+        )
+        payload = _build_dividend_payload(df, stock_code="000568")
+        self.assertEqual(payload.get("ttm_event_count"), 2)
+        self.assertAlmostEqual(
+            payload.get("ttm_cash_dividend_per_share"), 5.7751215, places=6
+        )
+
+    def test_dividend_falls_back_when_first_source_unparseable(self) -> None:
+        adapter = AkshareFundamentalAdapter()
+        now = datetime.now()
+        recent = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+        bad_df = pd.DataFrame({"公告日期": [recent], "未知列": [1]})
+        good_df = pd.DataFrame(
+            {
+                "公告日期": [recent],
+                "派息(税前)(元)": [44.171215],
+                "进度": ["实施"],
+                "除权除息日": [recent],
+            }
+        )
+        calls = []
+
+        def fake_candidates(candidates, stock_code=None):
+            name = candidates[0][0]
+            calls.append(name)
+            if name == "stock_history_dividend_detail":
+                return bad_df, name, []
+            if name == "stock_dividend_cninfo":
+                return good_df, name, []
+            return None, None, []
+
+        with patch.object(adapter, "_call_df_candidates", side_effect=fake_candidates):
+            result = adapter.get_fundamental_bundle("000568", sections={"dividend"})
+        dividend = result["earnings"].get("dividend", {})
+        self.assertAlmostEqual(
+            dividend.get("ttm_cash_dividend_per_share"), 4.4171215, places=6
+        )
+        self.assertEqual(
+            calls, ["stock_history_dividend_detail", "stock_dividend_cninfo"]
+        )
+
     def test_build_dividend_payload_ttm_window_boundary(self) -> None:
         now = datetime.now()
         day_365 = (now - timedelta(days=365)).strftime("%Y-%m-%d")
