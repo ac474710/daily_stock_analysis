@@ -2553,7 +2553,7 @@ class NotificationService(
              cell(ratio(report.get("ps_ttm")),
                   L("pb_label", "PB"),
                   ratio(pick((report, "pb"), (snapshot, "pb_ratio"), (valuation, "pb_ratio"))))),
-            (L("dividend_yield_label", "股息率"),
+            (L("ttm_dividend_yield_label", "股息率(TTM)"),
              cell(pct(div_yield),
                   L("week52_range_label", "52周区间"),
                   week52)),
