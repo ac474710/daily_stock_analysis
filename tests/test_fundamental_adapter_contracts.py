@@ -450,7 +450,7 @@ def test_financial_abstract_wide_table_uses_latest_period_and_exact_metrics(monk
         "net_margin": None, "roa": None, "free_cash_flow": None,
         "cash_and_equivalents": None, "debt_ratio": None,
         "research_expense": None, "research_ratio": None,
-        "eps": None, "book_value_per_share": None,
+        "eps": None, "book_value_per_share": None, "revenue_ttm": None,
     }
     assert result["status"] == "partial"
     assert result["source_chain"] == ["growth:stock_financial_abstract"]
