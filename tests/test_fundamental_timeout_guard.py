@@ -221,3 +221,49 @@ def test_capital_flow_quarantine_preserves_other_blocks_and_recovers():
     with patch("src.config.get_config", return_value=config), \
             patch.object(manager._fundamental_adapter, "get_capital_flow", return_value=capital_payload):
         assert manager.get_capital_flow_context("600519")["status"] == "ok"
+
+
+def test_financial_timeout_preserves_dividend_section():
+    """Financial and dividend fetch in parallel with separate budgets.
+
+    Regression: 2026-12-16 000568 financial request hung, the shared
+    sequential core call timed out, dividend never ran and the whole
+    B-card (incl. 股息率) was blank.
+    """
+    manager = DataFetcherManager(fetchers=[])
+    config = SimpleNamespace(
+        enable_fundamental_pipeline=True,
+        fundamental_cache_ttl_seconds=0,
+        fundamental_stage_timeout_seconds=2,
+        fundamental_fetch_timeout_seconds=0.3,
+        fundamental_retry_max=1,
+    )
+    release = Event()
+
+    def bundle(_stock_code, sections=None):
+        if sections == {"financial"}:
+            release.wait()
+            return {"growth": {"roe": 1}, "earnings": {}, "source_chain": [], "errors": []}
+        if sections == {"dividend"}:
+            return {
+                "growth": {},
+                "earnings": {"dividend": {"ttm_cash_dividend_per_share": 5.775}},
+                "source_chain": ["dividend:stock_history_dividend_detail"],
+                "errors": [],
+            }
+        return {"growth": {}, "earnings": {}, "institution": {}, "source_chain": [], "errors": []}
+
+    empty_block = {"status": "not_supported", "data": {}, "errors": [], "source_chain": []}
+    quote = SimpleNamespace(price=87.53, pe_ratio=22.66, pb_ratio=2.76, total_mv=1, circ_mv=1)
+    try:
+        with patch("src.config.get_config", return_value=config), \
+                patch.object(manager._fundamental_adapter, "get_fundamental_bundle", side_effect=bundle), \
+                patch.object(manager, "get_capital_flow_context", return_value=dict(empty_block)), \
+                patch.object(manager, "get_dragon_tiger_context", return_value=dict(empty_block)), \
+                patch.object(manager, "get_board_context", return_value=dict(empty_block)):
+            context = manager.get_fundamental_context("000568", realtime_quote=quote)
+    finally:
+        release.set()
+    dividend = context["earnings"]["data"]["dividend"]
+    assert dividend["ttm_cash_dividend_per_share"] == 5.775
+    assert dividend["ttm_dividend_yield_pct"] is not None
