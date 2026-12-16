@@ -11,6 +11,9 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -358,6 +361,35 @@ def _financial_abstract_row(df: pd.DataFrame) -> Optional[pd.Series]:
             if value is not None and math.isfinite(value):
                 values[key] = value
                 break
+    # TTM revenue for PS(TTM): latest YTD + prior full year - prior-year
+    # same-period YTD. The abstract frame carries every report period, so
+    # this needs no extra request. Annual latest period is already TTM.
+    try:
+        rev_names = aliases["营业总收入"]
+        def _rev_at(p: str) -> Optional[float]:
+            col = df.drop_duplicates(subset=["指标"]).set_index("指标")[p]
+            for name in rev_names:
+                v = _safe_float(col.get(name))
+                if v is not None and math.isfinite(v):
+                    return v
+            return None
+
+        latest_rev = values.get("营业总收入")
+        if latest_rev is not None:
+            if str(period).endswith("1231"):
+                values["营业收入TTM"] = latest_rev
+            else:
+                prior_annual = f"{int(str(period)[:4]) - 1}1231"
+                prior_same = f"{int(str(period)[:4]) - 1}{str(period)[4:]}"
+                if prior_annual in periods and prior_same in periods:
+                    annual_rev = _rev_at(prior_annual)
+                    same_rev = _rev_at(prior_same)
+                    if annual_rev is not None and same_rev is not None:
+                        ttm = latest_rev + annual_rev - same_rev
+                        if ttm > 0:
+                            values["营业收入TTM"] = ttm
+    except Exception:
+        pass
     return pd.Series(values)
 
 
@@ -369,7 +401,17 @@ class AkshareFundamentalAdapter:
         candidates: List[Tuple[str, Dict[str, Any]]],
         *,
         stock_code: Optional[str] = None,
+        candidate_timeout_seconds: Optional[float] = None,
     ) -> Tuple[Optional[pd.DataFrame], Optional[str], List[str]]:
+        """Try candidates in order, each with its own hard timeout.
+
+        A single hung upstream (Sina intermittently stalls from overseas
+        runners) must not consume the whole stage budget and discard the
+        sections fetched after it: 2026-12-16 000568 core bundle timed out
+        inside the first financial call, so dividend never ran and the
+        whole B-card was blank. Per-candidate timeout + timing log makes
+        the slow source visible and lets the next candidate run.
+        """
         errors: List[str] = []
         try:
             import akshare as ak
@@ -380,8 +422,19 @@ class AkshareFundamentalAdapter:
             fn = getattr(ak, func_name, None)
             if fn is None:
                 continue
+            started = time.time()
             try:
-                df = fn(**kwargs)
+                if candidate_timeout_seconds and candidate_timeout_seconds > 0:
+                    executor = ThreadPoolExecutor(max_workers=1)
+                    try:
+                        df = executor.submit(fn, **kwargs).result(
+                            timeout=candidate_timeout_seconds
+                        )
+                    finally:
+                        executor.shutdown(wait=False)
+                else:
+                    df = fn(**kwargs)
+                elapsed_ms = int((time.time() - started) * 1000)
                 if isinstance(df, pd.Series):
                     df = df.to_frame().T
                 if isinstance(df, pd.DataFrame) and not df.empty and stock_code is not None:
@@ -389,8 +442,29 @@ class AkshareFundamentalAdapter:
                     # A nonempty table for other stocks must not stop fallback.
                     df = _filter_rows_by_code(df, stock_code, require_code=True)
                 if isinstance(df, pd.DataFrame) and not df.empty:
+                    logger.info(
+                        "[fundamental-fetch] %s ok rows=%s (%dms)",
+                        func_name, len(df), elapsed_ms,
+                    )
                     return df, func_name, errors
+                logger.info(
+                    "[fundamental-fetch] %s empty (%dms)", func_name, elapsed_ms,
+                )
+                errors.append(f"{func_name}:Empty")
+            except FuturesTimeoutError:
+                elapsed_ms = int((time.time() - started) * 1000)
+                logger.warning(
+                    "[fundamental-fetch] %s timeout after %dms (limit %.1fs)",
+                    func_name, elapsed_ms, candidate_timeout_seconds or 0,
+                )
+                errors.append(f"{func_name}:Timeout")
+                continue
             except Exception as exc:
+                elapsed_ms = int((time.time() - started) * 1000)
+                logger.warning(
+                    "[fundamental-fetch] %s failed %s (%dms)",
+                    func_name, type(exc).__name__, elapsed_ms,
+                )
                 errors.append(f"{func_name}:{type(exc).__name__}")
                 continue
         return None, None, errors
@@ -428,11 +502,14 @@ class AkshareFundamentalAdapter:
 
         if "financial" in _sections:
             # Financial indicators
+            # Per-stock Sina sources only, each hard-capped: the former
+            # third candidate stock_financial_analysis_indicator({}) is a
+            # market-wide pull that can stall for minutes and starve the
+            # dividend section behind it.
             fin_df, fin_source, fin_errors = self._call_df_candidates([
                 ("stock_financial_abstract", {"symbol": stock_code}),
                 ("stock_financial_analysis_indicator", {"symbol": stock_code}),
-                ("stock_financial_analysis_indicator", {}),
-            ])
+            ], candidate_timeout_seconds=6.0)
             result["errors"].extend(fin_errors)
             if fin_df is not None:
                 row = _financial_abstract_row(fin_df) if "指标" in fin_df else _extract_latest_row(fin_df, stock_code)
@@ -495,6 +572,7 @@ class AkshareFundamentalAdapter:
                         "research_ratio": research_ratio,
                         "eps": eps,
                         "book_value_per_share": book_value_per_share,
+                        "revenue_ttm": _safe_float(row.get("营业收入TTM")) if is_wide else None,
                     }
                     if any(v is not None for k, v in financial_report_payload.items() if k not in ("report_date", "currency")):
                         result["earnings"]["financial_report"] = financial_report_payload
@@ -508,7 +586,7 @@ class AkshareFundamentalAdapter:
             forecast_df, forecast_source, forecast_errors = self._call_df_candidates([
                 ("stock_yjyg_em", {"date": report_date})
                 for report_date in report_dates
-            ], stock_code=stock_code)
+            ], stock_code=stock_code, candidate_timeout_seconds=5.0)
             result["errors"].extend(forecast_errors)
             if forecast_df is not None:
                 row = _extract_latest_row(forecast_df, stock_code)
@@ -522,7 +600,7 @@ class AkshareFundamentalAdapter:
             quick_df, quick_source, quick_errors = self._call_df_candidates([
                 ("stock_yjkb_em", {"date": report_date})
                 for report_date in report_dates
-            ], stock_code=stock_code)
+            ], stock_code=stock_code, candidate_timeout_seconds=5.0)
             result["errors"].extend(quick_errors)
             if quick_df is not None:
                 row = _extract_latest_row(quick_df, stock_code)
@@ -542,7 +620,9 @@ class AkshareFundamentalAdapter:
                 ("stock_dividend_cninfo", {"symbol": stock_code}),
                 ("stock_fhps_detail_em", {"symbol": stock_code}),
             ):
-                dividend_df, dividend_source, dividend_errors = self._call_df_candidates([candidate])
+                dividend_df, dividend_source, dividend_errors = self._call_df_candidates(
+                    [candidate], candidate_timeout_seconds=4.0,
+                )
                 result["errors"].extend(dividend_errors)
                 if dividend_df is None:
                     continue
@@ -565,7 +645,7 @@ class AkshareFundamentalAdapter:
                     "symbol": f"{report_date[:4]}{int(report_date[4:6]) // 3}",
                 })
                 for report_date in report_dates
-            ], stock_code=stock_code)
+            ], stock_code=stock_code, candidate_timeout_seconds=5.0)
             result["errors"].extend(inst_errors)
             if inst_df is not None:
                 row = _extract_latest_row(inst_df, stock_code)
@@ -577,7 +657,7 @@ class AkshareFundamentalAdapter:
             top10_df, top10_source, top10_errors = self._call_df_candidates([
                 ("stock_gdfx_top_10_em", {"symbol": shareholder_symbol, "date": report_date})
                 for report_date in report_dates
-            ])
+            ], candidate_timeout_seconds=5.0)
             result["errors"].extend(top10_errors)
             if top10_df is not None:
                 row = _extract_latest_row(top10_df, stock_code)
