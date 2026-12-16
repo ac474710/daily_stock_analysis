@@ -531,7 +531,7 @@ _REPORT_LABELS: Dict[str, Dict[str, str]] = {
         "shareholder_return_heading": "股东回报",
         "ttm_cash_dividend_label": "近12月每股现金分红(税前)",
         "ttm_event_count_label": "近12月分红次数",
-        "ttm_dividend_yield_label": "TTM 股息率",
+        "ttm_dividend_yield_label": "股息率(TTM)",
         "latest_ex_dividend_label": "最近除息日",
         "institutional_flow_heading": "三大法人动向",
         "institutional_flow_note": "正数=净买超，负数=净卖超；单位为股。",
