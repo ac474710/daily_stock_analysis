@@ -136,6 +136,17 @@ def _extract_cash_dividend_per_share(row: pd.Series) -> Optional[float]:
     if "税后" in plan_text and "税前" not in plan_text and "含税" not in plan_text:
         return None
 
+    # Sina (stock_history_dividend_detail) reports 派息(税前)(元) under a
+    # 分红方案(每10股) header, and Eastmoney fhps uses 元/10股: both are
+    # per-10-shares amounts. The bare Sina column name matched none of the
+    # per-share keywords, so A-share dividend payloads came back empty and
+    # the B-card 股息率 cell stayed blank (2026-12-16, 000568).
+    for col in row.index:
+        col_s = str(col).strip()
+        if "派息" in col_s and ("10股" in col_s or col_s == "派息(税前)(元)"):
+            per_ten = _safe_float(row.get(col))
+            if per_ten is not None and per_ten > 0:
+                return per_ten / 10.0
     direct = _safe_float(_pick_by_keywords(row, _DIVIDEND_KEYWORD_MAP["per_share"]))
     if direct is not None and direct > 0:
         return direct
@@ -234,6 +245,12 @@ def _build_dividend_payload(
             continue
         event_date = event_dt.date()
         if event_date > now_date:
+            continue
+
+        # Only implemented distributions count toward TTM cash; 预案 rows
+        # carry an announcement date but no ex-dividend date yet.
+        progress = _pick_by_keywords(row, ["方案进度", "进度"])
+        if progress is not None and "实施" not in str(progress):
             continue
 
         per_share = _extract_cash_dividend_per_share(row)
@@ -517,17 +534,29 @@ class AkshareFundamentalAdapter:
 
         if "dividend" in _sections:
             # Dividend details (cash dividend, pre-tax)
-            dividend_df, dividend_source, dividend_errors = self._call_df_candidates([
+            # Try candidates in order until one yields a usable payload: a
+            # nonempty frame whose columns do not parse must not block the
+            # next source.
+            for candidate in (
                 ("stock_history_dividend_detail", {"symbol": stock_code, "indicator": "分红", "date": ""}),
                 ("stock_dividend_cninfo", {"symbol": stock_code}),
                 ("stock_fhps_detail_em", {"symbol": stock_code}),
-            ])
-            result["errors"].extend(dividend_errors)
-            if dividend_df is not None:
+            ):
+                dividend_df, dividend_source, dividend_errors = self._call_df_candidates([candidate])
+                result["errors"].extend(dividend_errors)
+                if dividend_df is None:
+                    continue
                 dividend_payload = _build_dividend_payload(dividend_df, stock_code, max_events=5)
                 if dividend_payload:
                     result["earnings"]["dividend"] = dividend_payload
                     result["source_chain"].append(f"dividend:{dividend_source}")
+                    logger.info(
+                        "[dividend] %s source=%s ttm_cash_per_share=%s events=%s",
+                        stock_code, dividend_source,
+                        dividend_payload.get("ttm_cash_dividend_per_share"),
+                        dividend_payload.get("ttm_event_count"),
+                    )
+                    break
 
         if "institution" in _sections:
             # Institution / top shareholders
