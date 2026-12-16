@@ -143,7 +143,7 @@ class TestFundamentalAdapter(unittest.TestCase):
         })
         calls = []
 
-        def fake_candidates(candidates, stock_code=None):
+        def fake_candidates(candidates, stock_code=None, candidate_timeout_seconds=None):
             calls.append([name for name, _ in candidates])
             if any("financial" in name for name, _ in candidates):
                 return fin_df, "stock_financial_abstract", []
@@ -242,7 +242,7 @@ class TestFundamentalAdapter(unittest.TestCase):
         )
         calls = []
 
-        def fake_candidates(candidates, stock_code=None):
+        def fake_candidates(candidates, stock_code=None, candidate_timeout_seconds=None):
             name = candidates[0][0]
             calls.append(name)
             if name == "stock_history_dividend_detail":
@@ -260,6 +260,59 @@ class TestFundamentalAdapter(unittest.TestCase):
         self.assertEqual(
             calls, ["stock_history_dividend_detail", "stock_dividend_cninfo"]
         )
+
+    def test_candidate_timeout_falls_through_to_next_source(self) -> None:
+        """A hung first candidate must not starve later candidates.
+
+        Regression: 2026-12-16 000568 core bundle timed out inside the
+        first Sina financial call; dividend never ran, B-card blank.
+        """
+        import time as _time
+        import types as _types
+
+        adapter = AkshareFundamentalAdapter()
+        good_df = pd.DataFrame({"股票代码": ["000568"], "值": [1]})
+
+        def hung(symbol=None):
+            _time.sleep(5)
+            return good_df
+
+        def fast(symbol=None):
+            return good_df
+
+        fake_ak = _types.SimpleNamespace(
+            stock_financial_abstract=hung,
+            stock_financial_analysis_indicator=fast,
+        )
+        started = _time.time()
+        with patch.dict(sys.modules, {"akshare": fake_ak}):
+            df, source, errors = adapter._call_df_candidates(
+                [
+                    ("stock_financial_abstract", {"symbol": "000568"}),
+                    ("stock_financial_analysis_indicator", {"symbol": "000568"}),
+                ],
+                candidate_timeout_seconds=0.2,
+            )
+        self.assertLess(_time.time() - started, 3)
+        self.assertEqual(source, "stock_financial_analysis_indicator")
+        self.assertIsNotNone(df)
+        self.assertIn("stock_financial_abstract:Timeout", errors)
+
+    def test_financial_abstract_revenue_ttm(self) -> None:
+        """PS(TTM) needs TTM revenue: latest YTD + prior FY - prior YTD."""
+        from data_provider.fundamental_adapter import _financial_abstract_row
+
+        df = pd.DataFrame(
+            {
+                "指标": ["营业总收入", "归母净利润"],
+                "20250930": [900.0, 300.0],
+                "20241231": [1000.0, 350.0],
+                "20240930": [800.0, 280.0],
+            }
+        )
+        row = _financial_abstract_row(df)
+        self.assertIsNotNone(row)
+        self.assertAlmostEqual(float(row["营业收入TTM"]), 1100.0)
 
     def test_build_dividend_payload_ttm_window_boundary(self) -> None:
         now = datetime.now()
