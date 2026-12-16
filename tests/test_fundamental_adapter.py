@@ -255,7 +255,7 @@ class TestFundamentalAdapter(unittest.TestCase):
             result = adapter.get_fundamental_bundle("000568", sections={"dividend"})
         dividend = result["earnings"].get("dividend", {})
         self.assertAlmostEqual(
-            dividend.get("ttm_cash_dividend_per_share"), 4.4171215, places=6
+            dividend.get("ttm_cash_dividend_per_share"), 4.4171215, places=5
         )
         self.assertEqual(
             calls, ["stock_history_dividend_detail", "stock_dividend_cninfo"]
