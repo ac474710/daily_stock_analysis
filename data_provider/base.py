@@ -4722,30 +4722,68 @@ class DataFetcherManager:
             bundle_errors = ["fundamental stage timeout"]
             bundle_ms = 0
         else:
-            # Reserve part of the stage budget for capital-flow/dragon-tiger/
-            # boards below; core gets the larger share of the bundle budget.
-            bundle_budget = min(fetch_timeout, remaining_seconds * 0.75)
-            core_timeout = max(0.0, bundle_budget * 0.7)
-            core_payload, core_err_msg, core_ms = self._run_with_retry(
-                lambda: self._fundamental_adapter.get_fundamental_bundle(
-                    stock_code, sections={"financial", "dividend"},
-                ),
-                core_timeout,
-                "fundamental_bundle_core",
-                quarantine_key=("akshare", "fundamental_bundle_core"),
-            )
+            # Financial report and dividend run in parallel with separate
+            # timeouts/quarantines: they used to share one sequential core
+            # call, so a hung Sina financial request consumed the whole
+            # budget, dividend never ran, and the B-card was blank even
+            # though valuation (quote) data was fine (2026-12-16 000568).
+            # Either section succeeding must be kept on its own.
+            from concurrent.futures import ThreadPoolExecutor as _TPE
+
+            financial_timeout = max(0.0, min(fetch_timeout, remaining_seconds * 0.65))
+            dividend_timeout = max(0.0, min(fetch_timeout, remaining_seconds * 0.5))
+            core_started = time.time()
+            with _TPE(max_workers=2) as _pool:
+                _fin_future = _pool.submit(
+                    self._run_with_retry,
+                    lambda: self._fundamental_adapter.get_fundamental_bundle(
+                        stock_code, sections={"financial"},
+                    ),
+                    financial_timeout,
+                    "fundamental_bundle_financial",
+                    quarantine_key=("akshare", "fundamental_bundle_financial"),
+                )
+                _div_future = _pool.submit(
+                    self._run_with_retry,
+                    lambda: self._fundamental_adapter.get_fundamental_bundle(
+                        stock_code, sections={"dividend"},
+                    ),
+                    dividend_timeout,
+                    "fundamental_bundle_dividend",
+                    quarantine_key=("akshare", "fundamental_bundle_dividend"),
+                )
+                fin_payload, fin_err_msg, fin_ms = _fin_future.result()
+                div_payload, div_err_msg, div_ms = _div_future.result()
+            core_ms = int((time.time() - core_started) * 1000)
             _consume_budget(core_ms)
             bundle_ms = core_ms
-            if not isinstance(core_payload, dict):
-                bundle_payload = {}
-                bundle_errors = ["fundamental_bundle_core failed"]
-                if core_err_msg:
-                    bundle_errors.append(core_err_msg)
-            else:
-                bundle_payload = core_payload
-                bundle_errors = [core_err_msg] if core_err_msg else []
+            bundle_payload = {
+                "growth": {}, "earnings": {}, "institution": {},
+                "source_chain": [], "errors": [],
+            }
+            bundle_errors = []
+            for _label, _payload, _err in (
+                ("financial", fin_payload, fin_err_msg),
+                ("dividend", div_payload, div_err_msg),
+            ):
+                if isinstance(_payload, dict):
+                    if _payload.get("growth"):
+                        bundle_payload["growth"].update(_payload["growth"])
+                    if isinstance(_payload.get("earnings"), dict):
+                        bundle_payload["earnings"].update(_payload["earnings"])
+                    bundle_payload["source_chain"].extend(
+                        _payload.get("source_chain", [])
+                    )
+                    bundle_payload["errors"].extend(_payload.get("errors", []))
+                elif _err:
+                    bundle_errors.append(f"fundamental_bundle_{_label}: {_err}")
+            logger.info(
+                "[fundamental] %s core financial_ms=%s dividend_ms=%s "
+                "financial_err=%s dividend_err=%s",
+                stock_code, fin_ms, div_ms, fin_err_msg, div_err_msg,
+            )
 
-            optional_timeout = max(0.0, min(fetch_timeout, remaining_seconds * 0.5))
+            optional_timeout = max(0.0, min(5.0, fetch_timeout, remaining_seconds * 0.4))
             if optional_timeout > 0:
                 optional_payload, optional_err_msg, optional_ms = self._run_with_retry(
                     lambda: self._fundamental_adapter.get_fundamental_bundle(
