@@ -2503,6 +2503,17 @@ class NotificationService(
         lo, hi = self._fin_num(week52_low), self._fin_num(week52_high)
         week52 = f"{lo:.2f}–{hi:.2f}" if lo is not None and hi is not None else "—"
 
+        # PS(TTM): derive from market cap / TTM revenue when the provider
+        # does not supply it directly (A-share snapshot has no PS field).
+        ps_ttm = pick((report, "ps_ttm"), (snapshot, "ps_ratio"), (valuation, "ps_ratio"))
+        if ps_ttm is None:
+            _mv = self._fin_num(pick(
+                (report, "market_cap"), (snapshot, "total_mv"), (valuation, "total_mv"),
+            ))
+            _rev_ttm = self._fin_num(report.get("revenue_ttm"))
+            if _mv and _rev_ttm and _rev_ttm > 0:
+                ps_ttm = _mv / _rev_ttm
+
         turnover = pick((report, "turnover_rate"), (snapshot, "turnover_rate_raw"))
         if turnover is None and isinstance(snapshot.get("turnover_rate"), str):
             turnover = snapshot.get("turnover_rate").rstrip("%")
@@ -2550,7 +2561,7 @@ class NotificationService(
                   L("turnover_rate_fin_label", "换手率"),
                   pct(turnover))),
             (L("ps_ttm_label", "PS(TTM)"),
-             cell(ratio(report.get("ps_ttm")),
+             cell(ratio(ps_ttm),
                   L("pb_label", "PB"),
                   ratio(pick((report, "pb"), (snapshot, "pb_ratio"), (valuation, "pb_ratio"))))),
             (L("ttm_dividend_yield_label", "股息率(TTM)"),
