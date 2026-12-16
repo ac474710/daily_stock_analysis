@@ -450,7 +450,6 @@ class AkshareFundamentalAdapter:
                 logger.info(
                     "[fundamental-fetch] %s empty (%dms)", func_name, elapsed_ms,
                 )
-                errors.append(f"{func_name}:Empty")
             except FuturesTimeoutError:
                 elapsed_ms = int((time.time() - started) * 1000)
                 logger.warning(
