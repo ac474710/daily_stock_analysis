@@ -18,6 +18,7 @@ from data_provider.fundamental_adapter import (
     _build_dividend_payload,
     _extract_latest_row,
     _parse_dividend_plan_to_per_share,
+    _sina_report_latest_value,
 )
 
 
@@ -101,17 +102,18 @@ class TestFundamentalAdapter(unittest.TestCase):
             }
         )
 
+        def fake_candidates(candidates, stock_code=None, candidate_timeout_seconds=None):
+            name = candidates[0][0]
+            return {
+                "stock_financial_abstract": (fin_df, name, []),
+                "stock_yjyg_em": (forecast_df, name, []),
+                "stock_yjkb_em": (quick_df, name, []),
+            }.get(name, (dividend_df, "stock_fhps_detail_em", [])
+                  if name == "stock_history_dividend_detail"
+                  else (None, None, []))
+
         with patch.object(
-            adapter,
-            "_call_df_candidates",
-            side_effect=[
-                (fin_df, "stock_financial_abstract", []),
-                (forecast_df, "stock_yjyg_em", []),
-                (quick_df, "stock_yjkb_em", []),
-                (dividend_df, "stock_fhps_detail_em", []),
-                (None, None, []),
-                (None, None, []),
-            ],
+            adapter, "_call_df_candidates", side_effect=fake_candidates
         ):
             result = adapter.get_fundamental_bundle("600519")
 
@@ -226,6 +228,48 @@ class TestFundamentalAdapter(unittest.TestCase):
         self.assertAlmostEqual(
             payload.get("ttm_cash_dividend_per_share"), 5.7751215, places=6
         )
+
+    def test_build_dividend_payload_sina_bare_paixi_column(self) -> None:
+        """Current AkShare renames 派息(税前)(元) to bare 派息 (per 10 shares).
+
+        Regression: 2026-12-17 run 50031372956 all three dividend sources
+        returned rows but payload was empty, 股息率(TTM) blank.
+        """
+        now = datetime.now()
+        recent = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+        recent2 = (now - timedelta(days=200)).strftime("%Y-%m-%d")
+        df = pd.DataFrame(
+            {
+                "公告日期": [recent, recent2],
+                "送股": [0, 0],
+                "转增": [0, 0],
+                "派息": [44.171215, 13.58],
+                "进度": ["实施", "实施"],
+                "除权除息日": [recent, recent2],
+                "股权登记日": [recent, recent2],
+            }
+        )
+        payload = _build_dividend_payload(df, stock_code="000568")
+        self.assertEqual(payload.get("ttm_event_count"), 2)
+        self.assertAlmostEqual(
+            payload.get("ttm_cash_dividend_per_share"), 5.7751215, places=6
+        )
+
+    def test_sina_report_latest_value_picks_latest_period(self) -> None:
+        """货币资金/研发费用 come from Sina statements, not the abstract."""
+        bs_df = pd.DataFrame(
+            {
+                "报告日": ["20251231", "20260930"],
+                "货币资金": [100.0, 250.0],
+                "资产总计": [1000.0, 1200.0],
+            }
+        )
+        is_df = pd.DataFrame(
+            {"报告日": ["20260930"], "研发费用": [12.5], "营业收入": [900.0]}
+        )
+        self.assertEqual(_sina_report_latest_value(bs_df, ["货币资金"]), 250.0)
+        self.assertEqual(_sina_report_latest_value(is_df, ["研发费用"]), 12.5)
+        self.assertIsNone(_sina_report_latest_value(None, ["货币资金"]))
 
     def test_dividend_falls_back_when_first_source_unparseable(self) -> None:
         adapter = AkshareFundamentalAdapter()
