@@ -146,7 +146,12 @@ def _extract_cash_dividend_per_share(row: pd.Series) -> Optional[float]:
     # the B-card 股息率 cell stayed blank (2026-12-16, 000568).
     for col in row.index:
         col_s = str(col).strip()
-        if "派息" in col_s and ("10股" in col_s or col_s == "派息(税前)(元)"):
+        # Current AkShare renames Sina's 派息(税前)(元) to bare 派息
+        # (still per-10-shares); matching only the old name left the
+        # dividend payload empty for every source (2026-12-17, 000568).
+        if "派息" in col_s and (
+            "10股" in col_s or col_s in ("派息", "派息(税前)(元)")
+        ):
             per_ten = _safe_float(row.get(col))
             if per_ten is not None and per_ten > 0:
                 return per_ten / 10.0
@@ -393,6 +398,28 @@ def _financial_abstract_row(df: pd.DataFrame) -> Optional[pd.Series]:
     return pd.Series(values)
 
 
+def _sina_report_latest_value(
+    df: Optional[pd.DataFrame], keywords: List[str]
+) -> Optional[float]:
+    """Latest-period value of a Sina three-statement item column.
+
+    stock_financial_report_sina returns one row per 报告日 with statement
+    items as columns (货币资金 on 资产负债表, 研发费用 on 利润表). The
+    key-indicator abstract (stock_financial_abstract) has neither item,
+    so the B-card cash/R&D cells stayed blank (2026-12-17, 000568).
+    """
+    if df is None or df.empty:
+        return None
+    work = df
+    if "报告日" in work.columns:
+        work = work.sort_values("报告日", ascending=False)
+    for _, row in work.iterrows():
+        value = _safe_float(_pick_by_keywords(row, keywords))
+        if value is not None and math.isfinite(value):
+            return value
+    return None
+
+
 class AkshareFundamentalAdapter:
     """AkShare adapter for fundamentals, capital flow and dragon-tiger signals."""
 
@@ -541,6 +568,37 @@ class AkshareFundamentalAdapter:
                     eps = _row_float("基本每股收益", ["基本每股收益", "每股收益"])
                     book_value_per_share = _row_float("每股净资产", ["每股净资产"])
                     free_cash_flow = _row_float("自由现金流", ["自由现金流"])
+                    if cash_equivalents is None or research_expense is None:
+                        # Abstract has no 货币资金/研发费用 rows; pull the
+                        # Sina balance sheet / income statement in parallel,
+                        # each hard-capped like the other candidates.
+                        def _report(indicator):
+                            return self._call_df_candidates(
+                                [(
+                                    "stock_financial_report_sina",
+                                    {"symbol": shareholder_symbol, "indicator": indicator},
+                                )],
+                                candidate_timeout_seconds=4.0,
+                            )
+
+                        with ThreadPoolExecutor(max_workers=2) as _pool:
+                            _bs_future = _pool.submit(_report, "资产负债表")
+                            _is_future = _pool.submit(_report, "利润表")
+                            _bs_df, _bs_src, _bs_err = _bs_future.result()
+                            _is_df, _is_src, _is_err = _is_future.result()
+                        result["errors"].extend(_bs_err + _is_err)
+                        if cash_equivalents is None:
+                            cash_equivalents = _sina_report_latest_value(
+                                _bs_df, ["货币资金", "现金及现金等价物"]
+                            )
+                        if research_expense is None:
+                            research_expense = _sina_report_latest_value(
+                                _is_df, ["研发费用", "研究开发费用"]
+                            )
+                        if _bs_src or _is_src:
+                            result["source_chain"].append(
+                                "financial_report_sina:stock_financial_report_sina"
+                            )
                     research_ratio = (
                         round(research_expense / revenue * 100.0, 4)
                         if research_expense is not None and revenue
