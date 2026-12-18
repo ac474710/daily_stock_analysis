@@ -271,6 +271,44 @@ class TestFundamentalAdapter(unittest.TestCase):
         self.assertEqual(_sina_report_latest_value(is_df, ["研发费用"]), 12.5)
         self.assertIsNone(_sina_report_latest_value(None, ["货币资金"]))
 
+    def test_sina_report_supplement_uses_pinned_akshare_signature(self) -> None:
+        """akshare<1.20: stock_financial_report_sina(stock=code, symbol=报表).
+
+        Regression: 2026-12-18 run 50275996455 both supplement calls
+        failed TypeError (0ms) because symbol=/indicator= is the
+        >=1.20.52 signature; cash/R&D stayed blank.
+        """
+        adapter = AkshareFundamentalAdapter()
+        abstract_df = pd.DataFrame(
+            {"指标": ["营业总收入", "归母净利润"], "20260930": [900.0, 300.0]}
+        )
+        bs_df = pd.DataFrame({"报告日": ["20260930"], "货币资金": [250.0]})
+        is_df = pd.DataFrame({"报告日": ["20260930"], "研发费用": [12.5]})
+        calls = []
+
+        def fake_candidates(candidates, stock_code=None, candidate_timeout_seconds=None):
+            name, kwargs = candidates[0]
+            calls.append((name, kwargs))
+            if name == "stock_financial_abstract":
+                return abstract_df, name, []
+            if name == "stock_financial_report_sina":
+                return (bs_df if kwargs.get("symbol") == "资产负债表" else is_df), name, []
+            return None, None, []
+
+        with patch.object(adapter, "_call_df_candidates", side_effect=fake_candidates):
+            result = adapter.get_fundamental_bundle("000568", sections={"financial"})
+        report_calls = [kw for name, kw in calls if name == "stock_financial_report_sina"]
+        self.assertEqual(
+            sorted(report_calls, key=lambda kw: kw["symbol"]),
+            [
+                {"stock": "sz000568", "symbol": "利润表"},
+                {"stock": "sz000568", "symbol": "资产负债表"},
+            ],
+        )
+        payload = result["earnings"].get("financial_report", {})
+        self.assertEqual(payload.get("cash_and_equivalents"), 250.0)
+        self.assertEqual(payload.get("research_expense"), 12.5)
+
     def test_dividend_falls_back_when_first_source_unparseable(self) -> None:
         adapter = AkshareFundamentalAdapter()
         now = datetime.now()
