@@ -572,11 +572,16 @@ class AkshareFundamentalAdapter:
                         # Abstract has no 货币资金/研发费用 rows; pull the
                         # Sina balance sheet / income statement in parallel,
                         # each hard-capped like the other candidates.
+                        # akshare<1.20 (pinned) signature is
+                        # stock_financial_report_sina(stock=code,
+                        # symbol=报表类型); the symbol=/indicator= form
+                        # only exists in >=1.20.52 and raised TypeError
+                        # (2026-12-18 run 50275996455).
                         def _report(indicator):
                             return self._call_df_candidates(
                                 [(
                                     "stock_financial_report_sina",
-                                    {"symbol": shareholder_symbol, "indicator": indicator},
+                                    {"stock": shareholder_symbol, "symbol": indicator},
                                 )],
                                 candidate_timeout_seconds=4.0,
                             )
