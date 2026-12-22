@@ -254,6 +254,125 @@ class MiaoxiangFetcher(BaseFetcher):
                 best_key = (score, -rows)
         return best
 
+
+    # ------------------------------------------------------------------
+    # 市场宽度统计（成交额/涨跌家数/涨跌停）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _stats_value(table_dto: Dict[str, Any], label_keyword: str, row_hint: str = "") -> Optional[float]:
+        """从妙想表格按指标名取数值，优先 rawTable 原始数值。
+
+        row_hint 非空时按 headName 行名匹配（如「东方财富全A」行），
+        否则取第一行。
+        """
+        name_map = MiaoxiangFetcher._table_name_map(table_dto)
+        raw = table_dto.get("rawTable") or {}
+        table = table_dto.get("table") or {}
+        heads = [str(h) for h in (raw.get("headName") or table.get("headName") or [])]
+        row_idx = 0
+        if row_hint:
+            for idx, head in enumerate(heads):
+                if row_hint in head:
+                    row_idx = idx
+                    break
+            else:
+                return None
+        for key, label in name_map.items():
+            if label_keyword not in str(label):
+                continue
+            for source in (raw, table):
+                values = source.get(key) or source.get(str(key))
+                if isinstance(values, list) and len(values) > row_idx:
+                    val = _parse_number(values[row_idx])
+                    if val is not None:
+                        # 格式化表里「1.44万亿」需按万亿换算；rawTable 已是元
+                        text = str(values[row_idx])
+                        if source is table and "万亿" in text:
+                            val *= 1e12
+                        elif source is table and "亿" in text:
+                            val *= 1e8
+                        return val
+        return None
+
+    @classmethod
+    def _parse_market_stats_tables(
+        cls,
+        breadth_tables: List[Dict[str, Any]],
+        limit_tables: List[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """把妙想两路查询表格解析为 market_stats dict；核心字段缺失返回 None。"""
+        up = down = amount_yuan = None
+        for table_dto in breadth_tables:
+            if up is None:
+                up = cls._stats_value(table_dto, "上涨家数")
+            if down is None:
+                down = cls._stats_value(table_dto, "下跌家数")
+            if amount_yuan is None:
+                amount_yuan = cls._stats_value(table_dto, "成交额")
+        if not up or not down or not amount_yuan:
+            return None
+
+        limit_up = limit_down = flat = None
+        for table_dto in limit_tables:
+            if limit_up is None:
+                limit_up = cls._stats_value(table_dto, "涨停家数", row_hint="东方财富全A")
+            if limit_down is None:
+                limit_down = cls._stats_value(table_dto, "跌停家数", row_hint="东方财富全A")
+            if flat is None:
+                flat = cls._stats_value(table_dto, "平盘家数", row_hint="东方财富全A")
+            if flat is None:
+                # 平盘表另一种形态：行名在 rawTable 的 key 上
+                for src in (table_dto.get("rawTable") or {}, table_dto.get("table") or {}):
+                    for key, values in src.items():
+                        if "东方财富全A" in str(key) and isinstance(values, list) and values:
+                            flat = _parse_number(values[0])
+                            break
+                    if flat is not None:
+                        break
+
+        return {
+            "up_count": int(up),
+            "down_count": int(down),
+            "flat_count": int(flat or 0),
+            "limit_up_count": int(limit_up or 0),
+            "limit_down_count": int(limit_down or 0),
+            # 与 AkshareFetcher 口径一致：亿元
+            "total_amount": amount_yuan / 1e8,
+        }
+
+    def get_market_stats(self, *, allow_cache: bool = True) -> Optional[Dict[str, Any]]:
+        """A股市场宽度：妙想自然语言查询两路（涨跌家数+成交额、涨跌停）。
+
+        此前妙想/同花顺均未实现本方法，Akshare 新浪全市场接口
+        56+ 页顺序拉取在 30s 超时内完不成，大盘复盘恒为 0。
+        妙想每天 150 次额度，本方法消耗 2 次。
+        """
+        if not self.api_key:
+            return None
+        try:
+            breadth_tables = self._query_tables(
+                "market_stats_breadth",
+                "今日A股两市成交额、上涨家数、下跌家数",
+            )
+            limit_tables = self._query_tables(
+                "market_stats_limit",
+                "今日A股涨停家数、跌停家数、平盘家数",
+            )
+        except Exception as exc:
+            logger.warning("[MarketStats] MiaoxiangFetcher query failed: %s", exc)
+            return None
+        stats = self._parse_market_stats_tables(breadth_tables, limit_tables)
+        if stats:
+            logger.info(
+                "[MarketStats] MiaoxiangFetcher up=%s down=%s limit_up=%s "
+                "limit_down=%s amount=%.0f(100M)",
+                stats["up_count"], stats["down_count"],
+                stats["limit_up_count"], stats["limit_down_count"],
+                stats["total_amount"],
+            )
+        return stats
+
     # ------------------------------------------------------------------
     # 筹码分布
     # ------------------------------------------------------------------
