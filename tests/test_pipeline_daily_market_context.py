@@ -22,7 +22,6 @@ def _pipeline_config(*, daily_market_context_enabled: bool) -> SimpleNamespace:
         save_context_snapshot=False,
         bocha_api_keys=[],
         tavily_api_keys=[],
-        anspire_api_keys=[],
         brave_api_keys=[],
         serpapi_keys=[],
         minimax_api_keys=[],
