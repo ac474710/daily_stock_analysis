@@ -2372,11 +2372,13 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
         sector_block = ""
         data_limits_block = ""
         if review_language == "en":
-            if self.profile.has_market_stats:
+            if self.profile.has_market_stats and (overview.up_count or overview.down_count or overview.total_amount):
                 stats_block = f"""## Market Breadth
 - Advancers: {overview.up_count} | Decliners: {overview.down_count} | Flat: {overview.flat_count}
 - Limit-up: {overview.limit_up_count} | Limit-down: {overview.limit_down_count}
 - Turnover: {overview.total_amount:.0f} ({self._get_turnover_unit_label()})"""
+            elif self.profile.has_market_stats:
+                stats_block = "## Market Breadth\n- Turnover/advancers/decliners/limit data unavailable this run (missing, not zero); do not judge breadth or liquidity from it."
 
             if self.profile.has_sector_rankings:
                 sector_block = f"""## Sector / Theme Performance
@@ -2395,11 +2397,13 @@ Concept lagging: {bottom_concepts_text if bottom_concepts_text else "N/A"}"""
             if data_limit_lines:
                 data_limits_block = "## Data Limits\n" + "\n".join(data_limit_lines)
         else:
-            if self.profile.has_market_stats:
+            if self.profile.has_market_stats and (overview.up_count or overview.down_count or overview.total_amount):
                 stats_block = f"""## 市场概况
 - 上涨: {overview.up_count} 家 | 下跌: {overview.down_count} 家 | 平盘: {overview.flat_count} 家
 - 涨停: {overview.limit_up_count} 家 | 跌停: {overview.limit_down_count} 家
 - 两市成交额: {overview.total_amount:.0f} 亿元"""
+            elif self.profile.has_market_stats:
+                stats_block = "## 市场概况\n- 成交额、涨跌家数、涨跌停数据本次获取失败（缺失，非 0），不要据此判断市场宽度与量能。"
 
             if self.profile.has_sector_rankings:
                 sector_block = f"""## 板块表现
