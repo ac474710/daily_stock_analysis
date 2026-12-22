@@ -6079,29 +6079,71 @@ Output the complete Decision Dashboard in JSON format."""
             flags=re.DOTALL,
         )
         fenced_matches = list(fence_pattern.finditer(text))
-        if len(fenced_matches) > 1:
-            raise ValueError("ambiguous_json")
-        if len(fenced_matches) == 1:
-            match = fenced_matches[0]
-            outside = (text[:match.start()] + text[match.end():]).strip()
-            if outside:
-                raise ValueError("ambiguous_json")
+        # Reasoning-style models (e.g. DeepSeek via Inferaft) often wrap the
+        # JSON fence with preamble/postamble text or emit extra fences.
+        # Accept the largest fenced candidate that parses as an object
+        # instead of rejecting the whole response as ambiguous.
+        fenced_candidates = []
+        for match in fenced_matches:
             fence_lang = (match.group("lang") or "").strip().lower()
             if fence_lang not in {"", "json"}:
-                raise ValueError("ambiguous_json")
-            json_str = match.group("body").strip()
-            data = self._load_analysis_json_candidate(json_str)
-            return json_str, data
-        if "```" in text:
-            raise ValueError("ambiguous_json")
+                continue
+            body = match.group("body").strip()
+            if body:
+                fenced_candidates.append(body)
+        for body in sorted(fenced_candidates, key=len, reverse=True):
+            try:
+                data = self._load_analysis_json_candidate(body)
+            except Exception:
+                continue
+            return body, data
+        if fenced_candidates:
+            # Fences exist but none parsed (likely truncated): fall through
+            # to embedded-object extraction / repair on the largest body.
+            text = max(fenced_candidates, key=len)
+            stripped = text.strip()
 
         try:
             data = self._load_analysis_json_candidate(stripped)
-        except json.JSONDecodeError as exc:
-            if self._contains_embedded_json_object(text):
-                raise ValueError("ambiguous_json") from exc
-            raise
-        return stripped, data
+            return stripped, data
+        except Exception:
+            pass
+
+        # Embedded object: preamble/postamble around one JSON object.
+        embedded = self._extract_largest_embedded_json_object(text)
+        if embedded is not None:
+            return embedded
+
+        # Truncated JSON: repair from the first opening brace.
+        brace = text.find("{")
+        if brace >= 0:
+            candidate = text[brace:].strip()
+            # Drop a dangling closing fence if present.
+            if candidate.endswith("```"):
+                candidate = candidate[:-3].strip()
+            data = self._load_analysis_json_candidate(candidate)
+            return candidate, data
+        raise ValueError("invalid_json")
+
+    @staticmethod
+    def _extract_largest_embedded_json_object(text: str):
+        decoder = json.JSONDecoder()
+        best = None
+        for index, char in enumerate(text):
+            if char != "{":
+                continue
+            try:
+                obj, end = decoder.raw_decode(text[index:])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            length = end
+            if best is None or length > best[0]:
+                best = (length, text[index:index + end], obj)
+        if best is None:
+            return None
+        return best[1], best[2]
 
     def _load_analysis_json_candidate(self, json_str: str) -> Dict[str, Any]:
         """Parse one already-selected JSON candidate, repairing common LLM JSON drift."""
@@ -6116,7 +6158,7 @@ Output the complete Decision Dashboard in JSON format."""
             else:
                 if stripped[end:].strip():
                     raise
-            if not (stripped.startswith("{") and stripped.endswith("}")):
+            if not stripped.startswith("{"):
                 raise
             repaired = self._fix_json_string(stripped)
             data = json.loads(repaired)
