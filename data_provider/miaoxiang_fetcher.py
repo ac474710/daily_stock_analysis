@@ -278,6 +278,13 @@ class MiaoxiangFetcher(BaseFetcher):
                     break
             else:
                 return None
+        return MiaoxiangFetcher._stats_value_at(table_dto, label_keyword, row_idx)
+
+    @staticmethod
+    def _stats_value_at(table_dto: Dict[str, Any], label_keyword: str, row_idx: int) -> Optional[float]:
+        name_map = MiaoxiangFetcher._table_name_map(table_dto)
+        raw = table_dto.get("rawTable") or {}
+        table = table_dto.get("table") or {}
         for key, label in name_map.items():
             if label_keyword not in str(label):
                 continue
@@ -295,6 +302,67 @@ class MiaoxiangFetcher(BaseFetcher):
                         return val
         return None
 
+    _FULL_MARKET_HINTS = ("全部A股", "东方财富全A", "全A", "两市", "沪深京", "全市场", "A股合计")
+    _MARKET_HINTS = (
+        ("sh", ("上证", "沪市", "上海证券", "上海A股")),
+        ("sz", ("深证", "深市", "深圳证券", "深圳A股")),
+        ("bj", ("北证", "北交所", "北京证券", "北交")),
+    )
+
+    @classmethod
+    def _breadth_candidates(cls, tables):
+        """收集每张表每一行的涨跌家数/成交额候选，标注口径（全市场/单市场）。"""
+        cands = []
+        for table_dto in tables:
+            entity = str(table_dto.get("entityName") or "")
+            raw = table_dto.get("rawTable") or {}
+            table = table_dto.get("table") or {}
+            heads = [str(h) for h in (raw.get("headName") or table.get("headName") or [])] or [entity]
+            for idx, head in enumerate(heads):
+                scope_text = f"{entity} {head}"
+                up = cls._stats_value_at(table_dto, "上涨家数", idx)
+                down = cls._stats_value_at(table_dto, "下跌家数", idx)
+                amount = cls._stats_value_at(table_dto, "成交额", idx)
+                if up is None or down is None or amount is None:
+                    continue
+                if any(h in scope_text for h in cls._FULL_MARKET_HINTS):
+                    scope = "full"
+                else:
+                    scope = next((k for k, hints in cls._MARKET_HINTS
+                                  if any(h in scope_text for h in hints)), "unknown")
+                cands.append({"scope": scope, "up": up, "down": down, "amount": amount})
+        return cands
+
+    @classmethod
+    def _pick_breadth(cls, tables):
+        """全市场口径优先；无全市场行则沪深（及北交所）分市场相加；
+        只有单市场/未知口径时返回 None，绝不把单边数字当全市场。"""
+        cands = cls._breadth_candidates(tables)
+        full = [c for c in cands if c["scope"] == "full"]
+        if full:
+            # 多个全市场候选取家数最大者（防同名子集）
+            return max(full, key=lambda c: c["up"] + c["down"])
+        by_market = {}
+        for c in cands:
+            if c["scope"] in ("sh", "sz", "bj"):
+                prev = by_market.get(c["scope"])
+                if prev is None or c["up"] + c["down"] > prev["up"] + prev["down"]:
+                    by_market[c["scope"]] = c
+        # 实体名缺失但家数已达全市场量级（>=4000）的未知口径可接受
+        unknown_full = [c for c in cands if c["scope"] == "unknown"
+                        and c["up"] + c["down"] >= 4000]
+        if unknown_full:
+            return max(unknown_full, key=lambda c: c["up"] + c["down"])
+        if "sh" in by_market and "sz" in by_market:
+            picked = list(by_market.values())
+            return {
+                "scope": "sum",
+                "up": sum(c["up"] for c in picked),
+                "down": sum(c["down"] for c in picked),
+                "amount": sum(c["amount"] for c in picked),
+            }
+        return None
+
     @classmethod
     def _parse_market_stats_tables(
         cls,
@@ -302,16 +370,11 @@ class MiaoxiangFetcher(BaseFetcher):
         limit_tables: List[Dict[str, Any]],
     ) -> Optional[Dict[str, Any]]:
         """把妙想两路查询表格解析为 market_stats dict；核心字段缺失返回 None。"""
-        up = down = amount_yuan = None
-        for table_dto in breadth_tables:
-            if up is None:
-                up = cls._stats_value(table_dto, "上涨家数")
-            if down is None:
-                down = cls._stats_value(table_dto, "下跌家数")
-            if amount_yuan is None:
-                amount_yuan = cls._stats_value(table_dto, "成交额")
-        if not up or not down or not amount_yuan:
+        breadth = cls._pick_breadth(breadth_tables)
+        if not breadth:
+            logger.warning("[MarketStats] MiaoxiangFetcher no full-market breadth row")
             return None
+        up, down, amount_yuan = breadth["up"], breadth["down"], breadth["amount"]
 
         limit_up = limit_down = flat = None
         for table_dto in limit_tables:
@@ -330,6 +393,15 @@ class MiaoxiangFetcher(BaseFetcher):
                             break
                     if flat is not None:
                         break
+
+        # 口径校验：全A总家数约 5500，单市场（沪市约2200/深市约2900）
+        # 远低于 4000；不足判取数失败标注缺失，不喂单边数字。
+        total = up + down + (flat or 0)
+        if total < 4000:
+            logger.warning(
+                "[MarketStats] MiaoxiangFetcher breadth total=%s <4000, "
+                "likely single-market scope, discarding", int(total))
+            return None
 
         return {
             "up_count": int(up),
