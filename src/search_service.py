@@ -6,7 +6,7 @@ A股自选股智能分析系统 - 搜索服务模块
 
 职责：
 1. 提供统一的新闻搜索接口
-2. 支持 Bocha、Tavily、Brave、SerpAPI、SearXNG 多种搜索引擎
+2. 支持 Bocha、Tavily、Brave、Exa、SerpAPI、SearXNG 多种搜索引擎
 3. 多 Key 负载均衡和故障转移
 4. 搜索结果缓存和格式化
 """
@@ -1850,6 +1850,121 @@ class BraveSearchProvider(BaseSearchProvider):
         )
 
 
+class ExaSearchProvider(BaseSearchProvider):
+    """
+    Exa 搜索引擎
+
+    特点：
+    - 神经搜索，中英文均可
+    - 免费层每月 10 美元额度（lite 约 0.004 美元/次）
+    - 支持时间范围过滤（startPublishedDate）
+
+    文档：https://exa.ai/docs
+    """
+
+    API_ENDPOINT = "https://api.exa.ai/search"
+
+    def __init__(self, api_keys: List[str]):
+        super().__init__(api_keys, "Exa")
+
+    def _do_search(
+        self,
+        query: str,
+        api_key: str,
+        max_results: int,
+        days: int = 7,
+    ) -> SearchResponse:
+        """执行 Exa 搜索（lite 模式，快且便宜）"""
+        try:
+            headers = {
+                'x-api-key': api_key,
+                'Content-Type': 'application/json',
+            }
+            payload = {
+                "query": query,
+                "numResults": min(max_results, 20),
+                "type": "lite",
+                "startPublishedDate": (
+                    datetime.now(timezone.utc) - timedelta(days=max(days, 1))
+                ).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            }
+            response = requests.post(
+                self.API_ENDPOINT,
+                headers=headers,
+                json=payload,
+                timeout=15,
+            )
+            if response.status_code != 200:
+                error_msg = self._parse_error(response)
+                logger.warning(f"[Exa] Search failed: {error_msg}")
+                return SearchResponse(
+                    query=query, results=[], provider=self.name,
+                    success=False, error_message=error_msg,
+                )
+            try:
+                data = response.json()
+            except ValueError as e:
+                error_msg = f"响应JSON解析失败: {str(e)}"
+                logger.error(f"[Exa] Response JSON parse failed: {str(e)}")
+                return SearchResponse(
+                    query=query, results=[], provider=self.name,
+                    success=False, error_message=error_msg,
+                )
+            results = []
+            for item in (data.get('results') or [])[:max_results]:
+                published_date = None
+                raw_date = item.get('publishedDate') or item.get('published_date')
+                if raw_date:
+                    try:
+                        dt = datetime.fromisoformat(str(raw_date).replace('Z', '+00:00'))
+                        published_date = dt.strftime('%Y-%m-%d')
+                    except (ValueError, AttributeError):
+                        published_date = str(raw_date)
+                snippet = item.get('text') or item.get('snippet') or ''
+                results.append(SearchResult(
+                    title=item.get('title', '') or '',
+                    snippet=str(snippet)[:500],
+                    url=item.get('url', '') or '',
+                    source=BraveSearchProvider._extract_domain(item.get('url', '') or ''),
+                    published_date=published_date,
+                ))
+            logger.info(f"[Exa] Parsed {len(results)} results")
+            return SearchResponse(
+                query=query, results=results, provider=self.name, success=True,
+            )
+        except requests.exceptions.Timeout:
+            logger.error("[Exa] Request timed out")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message="请求超时",
+            )
+        except requests.exceptions.RequestException as e:
+            logger.error(f"[Exa] Network request failed: {str(e)}")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message=f"网络请求失败: {str(e)}",
+            )
+        except Exception as e:
+            logger.error(f"[Exa] Unexpected error: {str(e)}")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message=f"未知错误: {str(e)}",
+            )
+
+    @staticmethod
+    def _parse_error(response) -> str:
+        """解析错误响应"""
+        try:
+            if response.headers.get('content-type', '').startswith('application/json'):
+                error_data = response.json()
+                if isinstance(error_data, dict):
+                    return str(error_data.get('error') or error_data.get('message') or error_data)
+                return str(error_data)
+            return response.text[:200]
+        except Exception:
+            return f"HTTP {response.status_code}: {response.text[:200]}"
+
+
 class SearXNGSearchProvider(BaseSearchProvider):
     """
     SearXNG search engine (self-hosted, no quota).
@@ -2431,6 +2546,7 @@ class SearchService:
         tavily_keys: Optional[List[str]] = None,
         anspire_keys: Optional[List[str]] = None,
         brave_keys: Optional[List[str]] = None,
+        exa_keys: Optional[List[str]] = None,
         serpapi_keys: Optional[List[str]] = None,
         minimax_keys: Optional[List[str]] = None,
         searxng_base_urls: Optional[List[str]] = None,
@@ -2447,6 +2563,7 @@ class SearchService:
             tavily_keys: Tavily API Key 列表
             anspire_keys: Anspire Search API Key 列表
             brave_keys: Brave Search API Key 列表
+            exa_keys: Exa Search API Key 列表
             serpapi_keys: SerpAPI Key 列表
             minimax_keys: MiniMax API Key 列表
             searxng_base_urls: SearXNG 实例地址列表（自建无配额兜底）
@@ -2459,6 +2576,7 @@ class SearchService:
             "tavily_keys": list(tavily_keys or []),
             "anspire_keys": list(anspire_keys or []),
             "brave_keys": list(brave_keys or []),
+            "exa_keys": list(exa_keys or []),
             "serpapi_keys": list(serpapi_keys or []),
             "minimax_keys": list(minimax_keys or []),
             "searxng_base_urls": list(searxng_base_urls or []),
@@ -2501,7 +2619,12 @@ class SearchService:
             self._providers.append(BraveSearchProvider(brave_keys))
             logger.info(f"Configured Brave search with {len(brave_keys)} API key(s)")
 
-        # 4. SerpAPI 作为备选（每月 100 次）
+        # 4. Exa Search（免费每月 10 美元额度，lite 约 2500 次/月）
+        if exa_keys:
+            self._providers.append(ExaSearchProvider(exa_keys))
+            logger.info(f"Configured Exa search with {len(exa_keys)} API key(s)")
+
+        # 5. SerpAPI 作为备选（每月 100 次）
         if serpapi_keys:
             self._providers.append(SerpAPISearchProvider(serpapi_keys))
             logger.info(f"Configured SerpAPI search with {len(serpapi_keys)} API key(s)")
@@ -5180,6 +5303,7 @@ def get_search_service() -> SearchService:
                     tavily_keys=config.tavily_api_keys,
                     anspire_keys=config.anspire_api_keys,
                     brave_keys=config.brave_api_keys,
+                    exa_keys=getattr(config, "exa_api_keys", []),
                     serpapi_keys=config.serpapi_keys,
                     minimax_keys=config.minimax_api_keys,
                     searxng_base_urls=config.searxng_base_urls,
