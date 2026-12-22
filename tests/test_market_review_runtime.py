@@ -43,7 +43,6 @@ class TestMarketReviewRuntimeCompatibility(unittest.TestCase):
             deepseek_api_keys=[],
             bocha_api_keys=None,
             tavily_api_keys=None,
-            anspire_api_keys=None,
             brave_api_keys=None,
             serpapi_api_keys=None,
             minimax_api_keys=None,
