@@ -65,10 +65,10 @@ class TestExaSearchProvider(unittest.TestCase):
         self.assertFalse(resp.success)
         self.assertIn("invalid api key", resp.error_message)
 
-    def test_service_registers_exa_after_brave(self) -> None:
-        service = SearchService(brave_keys=["b"], exa_keys=["e"], serpapi_keys=["s"])
+    def test_service_registers_exa_after_bocha(self) -> None:
+        service = SearchService(bocha_keys=["bo"], brave_keys=["b"], exa_keys=["e"], serpapi_keys=["s"])
         names = [p.name for p in service._providers]
-        self.assertEqual(names, ["Brave", "Exa", "SerpAPI"])
+        self.assertEqual(names, ["Bocha", "Exa", "Brave", "SerpAPI"])
 
 
 if __name__ == "__main__":
