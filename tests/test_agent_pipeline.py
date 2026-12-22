@@ -2465,7 +2465,6 @@ class TestAnalyzeWithAgentStockName(unittest.TestCase):
             mock_cfg.agent_skills = []
             mock_cfg.bocha_api_keys = []
             mock_cfg.tavily_api_keys = []
-            mock_cfg.anspire_api_keys = []
             mock_cfg.brave_api_keys = []
             mock_cfg.serpapi_keys = []
             mock_cfg.searxng_base_urls = []
