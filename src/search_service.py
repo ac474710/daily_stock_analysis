@@ -2609,20 +2609,20 @@ class SearchService:
             self._providers.append(BochaSearchProvider(bocha_keys))
             logger.info(f"Configured Bocha search with {len(bocha_keys)} API key(s)")
 
-        # 2. Tavily（免费额度更多，每月 1000 次）
+        # 2. Exa Search（免费每月 10 美元额度，lite 约 2500 次/月）
+        if exa_keys:
+            self._providers.append(ExaSearchProvider(exa_keys))
+            logger.info(f"Configured Exa search with {len(exa_keys)} API key(s)")
+
+        # 3. Tavily（免费额度更多，每月 1000 次）
         if tavily_keys:
             self._providers.append(TavilySearchProvider(tavily_keys))
             logger.info(f"Configured Tavily search with {len(tavily_keys)} API key(s)")
 
-        # 3. Brave Search（隐私优先，全球覆盖）
+        # 4. Brave Search（隐私优先，全球覆盖）
         if brave_keys:
             self._providers.append(BraveSearchProvider(brave_keys))
             logger.info(f"Configured Brave search with {len(brave_keys)} API key(s)")
-
-        # 4. Exa Search（免费每月 10 美元额度，lite 约 2500 次/月）
-        if exa_keys:
-            self._providers.append(ExaSearchProvider(exa_keys))
-            logger.info(f"Configured Exa search with {len(exa_keys)} API key(s)")
 
         # 5. SerpAPI 作为备选（每月 100 次）
         if serpapi_keys:
