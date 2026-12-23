@@ -14,12 +14,54 @@ import pandas as pd
 
 import src.services.screening.daily as screening_daily
 from data_provider.base import DataFetchError
-from data_provider.baostock_fetcher import BAOSTOCK_SESSION_LOCK, BaostockFetcher
+from data_provider.baostock_fetcher import BAOSTOCK_SESSION_LOCK, BaostockFetcher, baostock_socket_io_guard
 from src.core.stock_execution_context import StockCancellationToken, set_current_stock_cancellation
 
 
 class TestBaostockFetcher(unittest.TestCase):
     """Cover STAR 689 routing, session locking, retry propagation, normalization, and caches."""
+
+    def test_guard_supports_real_sdk_login_without_network(self) -> None:
+        import baostock as bs
+        import baostock.common.contants as constants
+        import baostock.common.context as context
+        import baostock.util.socketutil as sockets
+
+        original = sockets.SocketUtil.connect
+        with BAOSTOCK_SESSION_LOCK, patch.object(context, "default_socket", None, create=True), \
+                patch.object(context, "user_id", None, create=True), patch.object(context, "apiKey", "0", create=True), \
+                patch.object(sockets.socket, "socket") as factory, patch.object(sockets, "send_msg", return_value=None):
+            with baostock_socket_io_guard(rpc_timeout_seconds=2):
+                bs.login()
+                sock = factory.return_value
+                sock.connect.assert_called_once_with((constants.BAOSTOCK_SERVER_IP, constants.BAOSTOCK_SERVER_PORT))
+                self.assertIs(context.default_socket, sock)
+                self.assertGreater(sock.settimeout.call_args_list[0].args[0], 0)
+                self.assertLessEqual(sock.settimeout.call_args_list[0].args[0], 2)
+            self.assertIs(sockets.SocketUtil.connect, original)
+
+    def test_guard_preserves_legacy_and_keyed_routes_and_cancellation(self) -> None:
+        import baostock.common.contants as constants
+        import baostock.common.context as context
+        import baostock.util.socketutil as sockets
+
+        cancelled = threading.Event()
+        with BAOSTOCK_SESSION_LOCK, patch.object(context, "default_socket", None, create=True), \
+                patch.object(constants, "BAOSTOCK_VIP_SERVER_IP", "vip.invalid", create=True), \
+                patch.object(sockets.socket, "socket") as factory, baostock_socket_io_guard(cancel_event=cancelled):
+            client = sockets.SocketUtil()
+            client.connect()
+            client.connect("0")
+            client.connect("bs-test")
+            client.connect(api_key="bs-test")
+            regular = (constants.BAOSTOCK_SERVER_IP, constants.BAOSTOCK_SERVER_PORT)
+            vip = ("vip.invalid", constants.BAOSTOCK_SERVER_PORT)
+            self.assertEqual([c.args[0] for c in factory.return_value.connect.call_args_list],
+                             [regular, regular, vip, vip])
+            cancelled.set()
+            client.connect("bs-test")
+            self.assertEqual(factory.call_count, 4)
+            self.assertIsNone(context.default_socket)
 
     def test_convert_stock_code_routes_689_star_market_to_sh(self) -> None:
         fetcher = BaostockFetcher()
