@@ -324,7 +324,6 @@ class TestValidateStructuredLLM:
             anthropic_api_keys=[],
             openai_api_keys=[],
             deepseek_api_keys=[],
-            anspire_api_keys=[],
         )
 
         issues = cfg.validate_structured()
