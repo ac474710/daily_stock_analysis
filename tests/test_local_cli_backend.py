@@ -960,16 +960,16 @@ print('{"bad": "stderr"}', file=sys.stderr)
     assert "stderr" in result.diagnostics["stderr_preview"]
 
 
-def test_multiple_json_objects_fail_as_invalid_json_ambiguous(tmp_path: Path) -> None:
+def test_multiple_json_objects_accepted_by_relaxed_extraction(tmp_path: Path) -> None:
+    # Relaxed extraction (Inferaft long-output fix): an embedded JSON
+    # object is extracted instead of failing as ambiguous_json.
     analyzer = GeminiAnalyzer.__new__(GeminiAnalyzer)
     analyzer._config_override = _config()
     backend = _backend(tmp_path, "print('{\"sentiment_score\": 70} {\"sentiment_score\": 80}')")
 
-    with pytest.raises(GenerationError) as exc_info:
-        backend.generate("prompt", {}, response_validator=analyzer._validate_json_response)
+    result = backend.generate("prompt", {}, response_validator=analyzer._validate_json_response)
 
-    assert exc_info.value.error_code is GenerationErrorCode.INVALID_JSON
-    assert exc_info.value.details["reason"] == "ambiguous_json"
+    assert "sentiment_score" in result.text
 
 
 def test_command_not_executable(monkeypatch, tmp_path: Path) -> None:
