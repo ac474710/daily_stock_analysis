@@ -724,7 +724,8 @@ class NewsEvidenceSourcesTestCase(unittest.TestCase):
 
         # 前提：这段占位文本确实非空，否则这条反例就失去意义
         self.assertTrue(placeholder.strip())
-        self.assertIn("未找到相关信息", placeholder)
+        self.assertIn("检索失败", placeholder)
+        self.assertNotIn("未找到相关信息", placeholder)
 
         # 按来源登记：实时 0 条、无社交、无本地资讯池 —— 必须判定为没有证据
         self.assertFalse(news_evidence_present(0, None, None))
