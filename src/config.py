@@ -2124,6 +2124,10 @@ class Config:
         
         serpapi_keys_str = os.getenv('SERPAPI_API_KEYS', '')
         serpapi_keys = [k.strip() for k in serpapi_keys_str.split(',') if k.strip()]
+        # SERPAPI_ENABLED=false 时临时移出搜索链（保留 Secret，恢复时改回 true/删除变量）
+        if serpapi_keys and not parse_env_bool(os.getenv('SERPAPI_ENABLED'), default=True):
+            logger.info("SerpAPI disabled via SERPAPI_ENABLED=false; skipping SerpAPI search provider")
+            serpapi_keys = []
 
         brave_keys_str = os.getenv('BRAVE_API_KEYS', '')
         brave_api_keys = [k.strip() for k in brave_keys_str.split(',') if k.strip()]
