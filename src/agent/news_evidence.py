@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import threading
 from contextvars import ContextVar, Token
-from typing import Optional
+from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +30,10 @@ class NewsEvidenceAccumulator:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._total = 0
+        self._search_failed = False
+        self._searched = False
 
-    def record(self, count: int) -> None:
+    def record(self, count: int, *, failed: bool = False) -> None:
         """记录一次搜索工具真实返回的条数；零命中也必须记录（记 0）。"""
         try:
             value = int(count)
@@ -41,11 +43,30 @@ class NewsEvidenceAccumulator:
             value = 0
         with self._lock:
             self._total += value
+            self._searched = True
+            self._search_failed |= failed
 
     @property
     def total(self) -> int:
         with self._lock:
             return self._total
+
+    def empty_search_limitation(self, tool_calls_log: List[dict]) -> Optional[str]:
+        """Only label completed zero-hit searches as empty (upstream 19c6ae8)."""
+        with self._lock:
+            if self._total:
+                return None
+            failed, searched = self._search_failed, self._searched
+        for entry in tool_calls_log:
+            if not isinstance(entry, dict) or entry.get("guarded") or entry.get("cached"):
+                continue
+            if entry.get("tool") not in ("search_stock_news", "search_comprehensive_intel"):
+                continue
+            if entry.get("timeout") is True:
+                return "news: timeout"
+        if failed:
+            return "news: fetch_failed"
+        return "news: empty" if searched else None
 
     def resolve(self, *, search_available: bool) -> Optional[int]:
         """收敛成 `news_result_count` 的三态语义。
@@ -86,7 +107,7 @@ def reset_news_evidence_scope(token: Optional[Token]) -> None:
         logger.warning("news evidence scope reset failed: %s", exc)
 
 
-def record_news_evidence(count: int) -> None:
+def record_news_evidence(count: int, *, failed: bool = False) -> None:
     """供 Agent 搜索工具调用。
 
     没有活动作用域时静默忽略：非 Agent 路径自己直接维护计数，工具也可能在
@@ -96,4 +117,4 @@ def record_news_evidence(count: int) -> None:
     accumulator = _CURRENT_ACCUMULATOR.get()
     if accumulator is None:
         return
-    accumulator.record(count)
+    accumulator.record(count, failed=failed)
