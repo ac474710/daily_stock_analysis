@@ -28,6 +28,7 @@ from typing import List, Dict, Any, Optional, Tuple, Callable
 import pandas as pd
 
 from src.config import FUNDAMENTAL_STAGE_TIMEOUT_SECONDS_DEFAULT, get_config, Config
+from src.analysis_memory_prompt import build_analysis_memory_section
 from src.storage import get_db
 from data_provider import DataFetcherManager
 from data_provider.base import is_bse_code, normalize_stock_code
@@ -1094,12 +1095,19 @@ class StockAnalysisPipeline:
                     model=getattr(self.config, "litellm_model", None),
                     call_type="analysis",
                 )
+                analysis_memory_section = build_analysis_memory_section(
+                    code,
+                    db=self.db,
+                    report_language=report_language,
+                    exclude_query_id=query_id,
+                )
                 result = self.analyzer.analyze(
                     enhanced_context,
                     news_context=news_context,
                     progress_callback=self._emit_progress,
                     stream_progress_callback=_on_llm_stream,
                     analysis_context_pack_summary=analysis_context_pack_summary,
+                    analysis_memory_section=analysis_memory_section or None,
                 )
                 if _is_current_stock_cancelled():
                     return None
@@ -1950,6 +1958,7 @@ class StockAnalysisPipeline:
 
             # 三态计数取自 Agent 实际消费的搜索工具结果：渠道不可用为 None（未执行
             # 检索），渠道可用则从 0 起步、拿到多少算多少。
+            news_search_limitation = None
             if result is not None and news_evidence is not None:
                 result.news_result_count = news_evidence.resolve(
                     search_available=bool(
@@ -1965,6 +1974,10 @@ class StockAnalysisPipeline:
                     social_evidence_context,
                     persisted_intelligence_context,
                 )
+                if result.news_result_count == 0 and not result.news_evidence_present:
+                    news_search_limitation = news_evidence.empty_search_limitation(
+                        getattr(agent_result, "tool_calls_log", None) or []
+                    )
             record_llm_run(
                 success=bool(result and getattr(result, "success", True)),
                 model=getattr(result, "model_used", None) if result else getattr(agent_result, "model", None),
@@ -2055,6 +2068,7 @@ class StockAnalysisPipeline:
                     result,
                     market_phase_summary=market_phase_summary,
                     analysis_context_pack_overview=analysis_context_pack_overview,
+                    news_search_limitations=[news_search_limitation] if news_search_limitation else [],
                     report_language=getattr(result, "report_language", None)
                     or getattr(self.config, "report_language", "zh"),
                 )
