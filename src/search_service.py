@@ -279,7 +279,9 @@ class SearchResponse:
 
     def to_context(self, max_results: int = 5) -> str:
         """将搜索结果转换为可用于 AI 分析的上下文"""
-        if not self.success or not self.results:
+        if not self.success:
+            return "搜索失败，无法判断是否有相关结果。"
+        if not self.results:
             return f"搜索 '{self.query}' 未找到相关结果。"
         
         lines = [f"【{self.query} 搜索结果】（来源：{self.provider}）"]
@@ -670,6 +672,16 @@ class SerpAPISearchProvider(BaseSearchProvider):
             
             search = GoogleSearch(params)
             response = search.get_dict()
+            status = (response.get("search_metadata") or {}).get("status") if isinstance(response, dict) else None
+            if (
+                not response
+                or status not in (None, "Success")
+                or (status is None and response.get("error"))
+            ):
+                return SearchResponse(
+                    query=query, results=[], provider=self.name, success=False,
+                    error_message="SerpAPI search failed",
+                )
             
             # 记录原始响应到日志
             logger.debug(f"[SerpAPI] Raw response keys: {response.keys()}")
@@ -2036,9 +2048,12 @@ class SearXNGSearchProvider(BaseSearchProvider):
                     error_message="响应格式无效",
                 )
 
-            raw = data.get("results", [])
-            if not isinstance(raw, list):
-                raw = []
+            raw = data.get("results")
+            if data.get("error") or not isinstance(raw, list):
+                return SearchResponse(
+                    query=query, results=[], provider=self.name, success=False,
+                    error_message="SearXNG 未返回有效的结果列表",
+                )
 
             results = []
             for item in raw:
@@ -2070,6 +2085,11 @@ class SearXNGSearchProvider(BaseSearchProvider):
                 if len(results) >= max_results:
                     break
 
+            if not results and (raw or data.get("unresponsive_engines")):
+                return SearchResponse(
+                    query=query, results=[], provider=self.name, success=False,
+                    error_message="SearXNG 检索不完整，无法确认是否有匹配结果",
+                )
             return SearchResponse(query=query, results=results, provider=self.name, success=True)
 
         except requests.exceptions.Timeout:
@@ -4867,8 +4887,10 @@ class SearchService:
                         if r.relevance_reasons:
                             relevance_parts.append(f"依据: {'；'.join(r.relevance_reasons[:3])}")
                         lines.append(f"     关联度: {'; '.join(relevance_parts)}")
-            else:
+            elif resp.success:
                 lines.append("  未找到相关信息")
+            else:
+                lines.append("  检索失败，无法判断是否有相关信息")
         
         return "\n".join(lines)
     
