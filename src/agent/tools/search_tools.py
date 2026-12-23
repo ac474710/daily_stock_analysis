@@ -7,6 +7,7 @@ Tools:
 - search_comprehensive_intel: multi-dimensional intelligence search
 """
 
+from concurrent.futures import CancelledError
 import logging
 
 from src.agent.news_evidence import record_news_evidence
@@ -130,20 +131,26 @@ def _handle_search_stock_news(stock_code: str, stock_name: str) -> dict:
 
     if _stock_run_cancelled():
         return {"error": "Stock analysis timed out before searching news"}
-    response = service.search_stock_news(query_code, query_name, max_results=5)
+    try:
+        response = service.search_stock_news(query_code, query_name, max_results=5)
+    except CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("News search failed (%s)", type(exc).__name__)
+        record_news_evidence(0, failed=True)
+        return {"success": False, "error": "News search failed"}
 
     if _stock_run_cancelled():
-        record_news_evidence(0)
+        record_news_evidence(0, failed=True)
         return {"error": "Stock analysis timed out while searching news"}
 
     if not response.success:
-        # 检索已发起但失败：Agent 这一轮没有拿到新闻证据，必须记 0 而不是不记，
-        # 否则报告会把「搜过但失败」误报成「未配置搜索渠道」。
-        record_news_evidence(0)
+        # 检索已发起但失败：记 0 且标记 failed，区别于零命中（upstream 19c6ae8）。
+        record_news_evidence(0, failed=True)
         return {
             "query": response.query,
             "success": False,
-            "error": response.error_message,
+            "error": "News search failed",
         }
 
     record_news_evidence(len(response.results))
@@ -210,19 +217,25 @@ def _handle_search_comprehensive_intel(stock_code: str, stock_name: str) -> dict
 
     if _stock_run_cancelled():
         return {"error": "Stock analysis timed out before searching intelligence"}
-    intel_results = service.search_comprehensive_intel(
-        stock_code=query_code,
-        stock_name=query_name,
-        max_searches=6,
-    )
+    try:
+        intel_results = service.search_comprehensive_intel(
+            stock_code=query_code,
+            stock_name=query_name,
+            max_searches=6,
+        )
+    except CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("Intelligence search failed (%s)", type(exc).__name__)
+        record_news_evidence(0, failed=True)
+        return {"error": "Intelligence search failed"}
 
     if _stock_run_cancelled():
-        record_news_evidence(0)
+        record_news_evidence(0, failed=True)
         return {"error": "Stock analysis timed out while searching intelligence"}
 
     if not intel_results:
-        # 多维检索已发起但整体没有结果，同样必须记 0（见 _handle_search_stock_news）。
-        record_news_evidence(0)
+        record_news_evidence(0, failed=True)
         return {"error": "Comprehensive intel search returned no results"}
 
     # Format into readable report
@@ -255,7 +268,9 @@ def _handle_search_comprehensive_intel(stock_code: str, stock_name: str) -> dict
                 ],
             }
 
-    record_news_evidence(evidence_count)
+    record_news_evidence(evidence_count, failed=len(dimensions) < len(intel_results))
+    if not dimensions:
+        return {"error": "All intelligence searches failed", "report": report, "dimensions": {}}
 
     return {
         "report": report,
