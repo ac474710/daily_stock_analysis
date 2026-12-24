@@ -6,7 +6,7 @@ A股自选股智能分析系统 - 搜索服务模块
 
 职责：
 1. 提供统一的新闻搜索接口
-2. 支持 Bocha、Tavily、Brave、Exa、Keenable、TinyFish、SerpAPI、SearXNG 多种搜索引擎
+2. 支持 Bocha、Tavily、Brave、Exa、Keenable、TinyFish、SerpAPI、Firecrawl、SearXNG 多种搜索引擎
 3. 多 Key 负载均衡和故障转移
 4. 搜索结果缓存和格式化
 """
@@ -2004,6 +2004,132 @@ class TinyFishSearchProvider(BaseSearchProvider):
             return f"HTTP {response.status_code}: {response.text[:200]}"
 
 
+class FirecrawlSearchProvider(BaseSearchProvider):
+    """
+    Firecrawl Search 搜索引擎
+
+    特点：
+    - 免费档约 1,000 credits/月，搜索 2 credits/10 条，limit 上限 10 省额度
+    - 中文搜索慢（实测 24 秒），单次超时 30 秒，失败降级下一源
+
+    文档：https://docs.firecrawl.dev/features/search
+    """
+
+    API_ENDPOINT = "https://api.firecrawl.dev/v2/search"
+
+    def __init__(self, api_keys: List[str]):
+        super().__init__(api_keys, "Firecrawl")
+
+    def _do_search(
+        self,
+        query: str,
+        api_key: str,
+        max_results: int,
+        days: int = 7,
+    ) -> SearchResponse:
+        """执行 Firecrawl 搜索"""
+        try:
+            headers = {
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+            }
+            payload = {
+                "query": query,
+                "limit": min(max(max_results, 1), 10),
+            }
+            response = requests.post(
+                self.API_ENDPOINT, headers=headers, json=payload, timeout=30,
+            )
+            if response.status_code != 200:
+                error_msg = self._parse_error(response)
+                logger.warning(f"[Firecrawl] Search failed: {error_msg}")
+                return SearchResponse(
+                    query=query, results=[], provider=self.name,
+                    success=False, error_message=error_msg,
+                )
+            try:
+                data = response.json()
+            except ValueError as e:
+                error_msg = f"响应JSON解析失败: {str(e)}"
+                logger.error(f"[Firecrawl] Response JSON parse failed: {str(e)}")
+                return SearchResponse(
+                    query=query, results=[], provider=self.name,
+                    success=False, error_message=error_msg,
+                )
+            if isinstance(data, dict) and data.get('success') is False:
+                error_msg = str(data.get('error') or data.get('warning') or 'Firecrawl search failed')
+                logger.warning(f"[Firecrawl] Search failed: {error_msg}")
+                return SearchResponse(
+                    query=query, results=[], provider=self.name,
+                    success=False, error_message=error_msg,
+                )
+            web = []
+            if isinstance(data, dict):
+                inner = data.get('data') or {}
+                if isinstance(inner, dict):
+                    web = inner.get('web') or []
+            results = []
+            for item in web[:max_results]:
+                published_date = None
+                raw_date = item.get('date') or item.get('publishedDate') or item.get('published_date')
+                if raw_date:
+                    try:
+                        dt = datetime.fromisoformat(str(raw_date).replace('Z', '+00:00'))
+                        published_date = dt.strftime('%Y-%m-%d')
+                    except (ValueError, AttributeError):
+                        published_date = str(raw_date)[:10]
+                snippet = item.get('description') or item.get('snippet') or ''
+                if not snippet and item.get('highlights'):
+                    highlights = item.get('highlights')
+                    snippet = ' '.join(highlights) if isinstance(highlights, list) else str(highlights)
+                results.append(SearchResult(
+                    title=item.get('title', '') or '',
+                    snippet=str(snippet or '')[:500],
+                    url=item.get('url', '') or '',
+                    source=BraveSearchProvider._extract_domain(item.get('url', '') or ''),
+                    published_date=published_date,
+                ))
+            logger.info(f"[Firecrawl] Parsed {len(results)} results")
+            return SearchResponse(
+                query=query, results=results, provider=self.name, success=True,
+            )
+        except requests.exceptions.Timeout:
+            logger.error("[Firecrawl] Request timed out")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message="请求超时",
+            )
+        except requests.exceptions.RequestException as e:
+            logger.error(f"[Firecrawl] Network request failed: {str(e)}")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message=f"网络请求失败: {str(e)}",
+            )
+        except Exception as e:
+            logger.error(f"[Firecrawl] Unexpected error: {str(e)}")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message=f"未知错误: {str(e)}",
+            )
+
+    @staticmethod
+    def _parse_error(response) -> str:
+        """解析错误响应"""
+        try:
+            if response.headers.get('content-type', '').startswith('application/json'):
+                error_data = response.json()
+                if isinstance(error_data, dict):
+                    err = error_data.get('error')
+                    if isinstance(err, dict):
+                        return str(err.get('message') or err)
+                    return str(err or error_data.get('message') or error_data)
+                return str(error_data)
+            return response.text[:200]
+        except Exception:
+            return f"HTTP {response.status_code}: {response.text[:200]}"
+
+
 class SearXNGSearchProvider(BaseSearchProvider):
     """
     SearXNG search engine (self-hosted, no quota).
@@ -2596,6 +2722,7 @@ class SearchService:
         keenable_keys: Optional[List[str]] = None,
         tinyfish_keys: Optional[List[str]] = None,
         serpapi_keys: Optional[List[str]] = None,
+        firecrawl_keys: Optional[List[str]] = None,
         minimax_keys: Optional[List[str]] = None,
         searxng_base_urls: Optional[List[str]] = None,
         searxng_public_instances_enabled: bool = False,
@@ -2614,6 +2741,7 @@ class SearchService:
             keenable_keys: Keenable Search API Key 列表
             tinyfish_keys: TinyFish Search API Key 列表
             serpapi_keys: SerpAPI Key 列表
+            firecrawl_keys: Firecrawl Search API Key 列表
             minimax_keys: MiniMax API Key 列表
             searxng_base_urls: SearXNG 实例地址列表（自建无配额兜底）
             searxng_public_instances_enabled: 未配置自建实例时，是否自动使用公共 SearXNG 实例
@@ -2628,6 +2756,7 @@ class SearchService:
             "keenable_keys": list(keenable_keys or []),
             "tinyfish_keys": list(tinyfish_keys or []),
             "serpapi_keys": list(serpapi_keys or []),
+            "firecrawl_keys": list(firecrawl_keys or []),
             "minimax_keys": list(minimax_keys or []),
             "searxng_base_urls": list(searxng_base_urls or []),
             "searxng_public_instances_enabled": bool(searxng_public_instances_enabled),
@@ -2690,12 +2819,17 @@ class SearchService:
             logger.info(f"Configured SerpAPI search with {len(serpapi_keys)} API key(s)")
 
 
-        # 8. MiniMax（Coding Plan Web Search，结构化结果）
+        # 8. Firecrawl（免费约 1000 credits/月，链尾兜底；中文慢已设 30 秒超时）
+        if firecrawl_keys:
+            self._providers.append(FirecrawlSearchProvider(firecrawl_keys))
+            logger.info(f"Configured Firecrawl search with {len(firecrawl_keys)} API key(s)")
+
+        # 9. MiniMax（Coding Plan Web Search，结构化结果）
         if minimax_keys:
             self._providers.append(MiniMaxSearchProvider(minimax_keys))
             logger.info(f"Configured MiniMax search with {len(minimax_keys)} API key(s)")
 
-        # 9. SearXNG（自建实例优先；未配置时可自动发现公共实例）
+        # 10. SearXNG（自建实例优先；未配置时可自动发现公共实例）
         searxng_provider = SearXNGSearchProvider(
             searxng_base_urls,
             use_public_instances=bool(searxng_public_instances_enabled and not searxng_base_urls),
@@ -5364,6 +5498,7 @@ def get_search_service() -> SearchService:
                     keenable_keys=getattr(config, "keenable_api_keys", []),
                     tinyfish_keys=getattr(config, "tinyfish_api_keys", []),
                     serpapi_keys=config.serpapi_keys,
+                    firecrawl_keys=getattr(config, "firecrawl_api_keys", []),
                     minimax_keys=config.minimax_api_keys,
                     searxng_base_urls=config.searxng_base_urls,
                     searxng_public_instances_enabled=config.searxng_public_instances_enabled,
