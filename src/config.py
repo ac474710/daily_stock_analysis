@@ -1383,6 +1383,7 @@ class Config:
     tavily_api_keys: List[str] = field(default_factory=list)  # Tavily API Keys
     brave_api_keys: List[str] = field(default_factory=list)  # Brave Search API Keys
     exa_api_keys: List[str] = field(default_factory=list)  # Exa Search API Keys
+    tinyfish_api_keys: List[str] = field(default_factory=list)  # TinyFish Search API Keys
     serpapi_keys: List[str] = field(default_factory=list)  # SerpAPI Keys
     searxng_base_urls: List[str] = field(default_factory=list)  # SearXNG instance URLs (self-hosted, no quota)
     searxng_public_instances_enabled: bool = False  # Opt in to public discovery when base URLs are absent
@@ -2135,6 +2136,9 @@ class Config:
         exa_keys_str = os.getenv('EXA_API_KEYS', '')
         exa_api_keys = [k.strip() for k in exa_keys_str.split(',') if k.strip()]
 
+        tinyfish_keys_str = os.getenv('TINYFISH_API_KEY', '')
+        tinyfish_api_keys = [k.strip() for k in tinyfish_keys_str.split(',') if k.strip()]
+
         _raw_urls = [u.strip() for u in os.getenv('SEARXNG_BASE_URLS', '').split(',') if u.strip()]
         searxng_base_urls = []
         invalid_searxng_urls = []
@@ -2330,6 +2334,7 @@ class Config:
             tavily_api_keys=tavily_api_keys,
             brave_api_keys=brave_api_keys,
             exa_api_keys=exa_api_keys,
+            tinyfish_api_keys=tinyfish_api_keys,
             serpapi_keys=serpapi_keys,
             searxng_base_urls=searxng_base_urls,
             searxng_public_instances_enabled=searxng_public_instances_enabled,
@@ -3654,6 +3659,7 @@ class Config:
             or self.tavily_api_keys
             or self.brave_api_keys
             or self.exa_api_keys
+            or self.tinyfish_api_keys
             or self.serpapi_keys
             or self.has_searxng_enabled()
         )
@@ -4114,7 +4120,7 @@ class Config:
         if not self.has_search_capability_enabled():
             issues.append(ConfigIssue(
                 severity="info",
-                message="未配置搜索引擎能力 (Bocha/MiniMax/Tavily/Brave/SerpAPI/SearXNG)，新闻搜索功能将不可用",
+                message="未配置搜索引擎能力 (Bocha/MiniMax/Tavily/Brave/Exa/TinyFish/SerpAPI/SearXNG)，新闻搜索功能将不可用",
                 field="BOCHA_API_KEYS",
             ))
 
