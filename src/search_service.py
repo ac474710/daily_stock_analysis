@@ -6,7 +6,7 @@ A股自选股智能分析系统 - 搜索服务模块
 
 职责：
 1. 提供统一的新闻搜索接口
-2. 支持 Bocha、Tavily、Brave、Exa、TinyFish、SerpAPI、SearXNG 多种搜索引擎
+2. 支持 Bocha、Tavily、Brave、Exa、Keenable、TinyFish、SerpAPI、SearXNG 多种搜索引擎
 3. 多 Key 负载均衡和故障转移
 4. 搜索结果缓存和格式化
 """
@@ -1783,6 +1783,117 @@ class ExaSearchProvider(BaseSearchProvider):
             return f"HTTP {response.status_code}: {response.text[:200]}"
 
 
+class KeenableSearchProvider(BaseSearchProvider):
+    """
+    Keenable Search 搜索引擎
+
+    特点：
+    - 免费档每月 100,000 次请求（搜索/抓页共用），超量不充值则 402 停、不欠费
+    - 中文 pro 模式偶发慢（实测一次 47 秒），单次超时 30 秒，失败降级下一源
+
+    文档：https://docs.keenable.ai/products/search
+    """
+
+    API_ENDPOINT = "https://api.keenable.ai/v1/search"
+
+    def __init__(self, api_keys: List[str]):
+        super().__init__(api_keys, "Keenable")
+
+    def _do_search(
+        self,
+        query: str,
+        api_key: str,
+        max_results: int,
+        days: int = 7,
+    ) -> SearchResponse:
+        """执行 Keenable 搜索"""
+        try:
+            headers = {
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+            }
+            payload = {
+                "query": query,
+                "max_results": min(max(max_results, 1), 50),
+                "published_after": f"{max(days, 1)}d",
+            }
+            response = requests.post(
+                self.API_ENDPOINT, headers=headers, json=payload, timeout=30,
+            )
+            if response.status_code != 200:
+                error_msg = self._parse_error(response)
+                logger.warning(f"[Keenable] Search failed: {error_msg}")
+                return SearchResponse(
+                    query=query, results=[], provider=self.name,
+                    success=False, error_message=error_msg,
+                )
+            try:
+                data = response.json()
+            except ValueError as e:
+                error_msg = f"响应JSON解析失败: {str(e)}"
+                logger.error(f"[Keenable] Response JSON parse failed: {str(e)}")
+                return SearchResponse(
+                    query=query, results=[], provider=self.name,
+                    success=False, error_message=error_msg,
+                )
+            results = []
+            for item in (data.get('results') or [])[:max_results]:
+                published_date = None
+                raw_date = item.get('published_at') or item.get('published_date')
+                if raw_date:
+                    try:
+                        dt = datetime.fromisoformat(str(raw_date).replace('Z', '+00:00'))
+                        published_date = dt.strftime('%Y-%m-%d')
+                    except (ValueError, AttributeError):
+                        published_date = str(raw_date)[:10]
+                results.append(SearchResult(
+                    title=item.get('title', '') or '',
+                    snippet=str(item.get('snippet') or '')[:500],
+                    url=item.get('url', '') or '',
+                    source=BraveSearchProvider._extract_domain(item.get('url', '') or ''),
+                    published_date=published_date,
+                ))
+            logger.info(f"[Keenable] Parsed {len(results)} results")
+            return SearchResponse(
+                query=query, results=results, provider=self.name, success=True,
+            )
+        except requests.exceptions.Timeout:
+            logger.error("[Keenable] Request timed out")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message="请求超时",
+            )
+        except requests.exceptions.RequestException as e:
+            logger.error(f"[Keenable] Network request failed: {str(e)}")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message=f"网络请求失败: {str(e)}",
+            )
+        except Exception as e:
+            logger.error(f"[Keenable] Unexpected error: {str(e)}")
+            return SearchResponse(
+                query=query, results=[], provider=self.name,
+                success=False, error_message=f"未知错误: {str(e)}",
+            )
+
+    @staticmethod
+    def _parse_error(response) -> str:
+        """解析错误响应"""
+        try:
+            if response.headers.get('content-type', '').startswith('application/json'):
+                error_data = response.json()
+                if isinstance(error_data, dict):
+                    err = error_data.get('error')
+                    if isinstance(err, dict):
+                        return str(err.get('message') or err)
+                    return str(err or error_data.get('message') or error_data)
+                return str(error_data)
+            return response.text[:200]
+        except Exception:
+            return f"HTTP {response.status_code}: {response.text[:200]}"
+
+
 class TinyFishSearchProvider(BaseSearchProvider):
     """
     TinyFish Search 搜索引擎
@@ -2482,6 +2593,7 @@ class SearchService:
         tavily_keys: Optional[List[str]] = None,
         brave_keys: Optional[List[str]] = None,
         exa_keys: Optional[List[str]] = None,
+        keenable_keys: Optional[List[str]] = None,
         tinyfish_keys: Optional[List[str]] = None,
         serpapi_keys: Optional[List[str]] = None,
         minimax_keys: Optional[List[str]] = None,
@@ -2499,6 +2611,7 @@ class SearchService:
             tavily_keys: Tavily API Key 列表
             brave_keys: Brave Search API Key 列表
             exa_keys: Exa Search API Key 列表
+            keenable_keys: Keenable Search API Key 列表
             tinyfish_keys: TinyFish Search API Key 列表
             serpapi_keys: SerpAPI Key 列表
             minimax_keys: MiniMax API Key 列表
@@ -2512,6 +2625,7 @@ class SearchService:
             "tavily_keys": list(tavily_keys or []),
             "brave_keys": list(brave_keys or []),
             "exa_keys": list(exa_keys or []),
+            "keenable_keys": list(keenable_keys or []),
             "tinyfish_keys": list(tinyfish_keys or []),
             "serpapi_keys": list(serpapi_keys or []),
             "minimax_keys": list(minimax_keys or []),
@@ -2560,23 +2674,28 @@ class SearchService:
             self._providers.append(BraveSearchProvider(brave_keys))
             logger.info(f"Configured Brave search with {len(brave_keys)} API key(s)")
 
-        # 5. TinyFish（Hobby 免费每小时 500 次，大额度备份；中文偶发慢已设 30 秒超时）
+        # 5. Keenable（免费每月 10 万次，大额度备份；中文偶发慢已设 30 秒超时）
+        if keenable_keys:
+            self._providers.append(KeenableSearchProvider(keenable_keys))
+            logger.info(f"Configured Keenable search with {len(keenable_keys)} API key(s)")
+
+        # 6. TinyFish（Hobby 免费每小时 500 次，大额度备份；中文偶发慢已设 30 秒超时）
         if tinyfish_keys:
             self._providers.append(TinyFishSearchProvider(tinyfish_keys))
             logger.info(f"Configured TinyFish search with {len(tinyfish_keys)} API key(s)")
 
-        # 6. SerpAPI 作为备选（每月 100 次）
+        # 7. SerpAPI 作为备选（每月 100 次）
         if serpapi_keys:
             self._providers.append(SerpAPISearchProvider(serpapi_keys))
             logger.info(f"Configured SerpAPI search with {len(serpapi_keys)} API key(s)")
 
 
-        # 7. MiniMax（Coding Plan Web Search，结构化结果）
+        # 8. MiniMax（Coding Plan Web Search，结构化结果）
         if minimax_keys:
             self._providers.append(MiniMaxSearchProvider(minimax_keys))
             logger.info(f"Configured MiniMax search with {len(minimax_keys)} API key(s)")
 
-        # 8. SearXNG（自建实例优先；未配置时可自动发现公共实例）
+        # 9. SearXNG（自建实例优先；未配置时可自动发现公共实例）
         searxng_provider = SearXNGSearchProvider(
             searxng_base_urls,
             use_public_instances=bool(searxng_public_instances_enabled and not searxng_base_urls),
@@ -5242,6 +5361,7 @@ def get_search_service() -> SearchService:
                     tavily_keys=config.tavily_api_keys,
                     brave_keys=config.brave_api_keys,
                     exa_keys=getattr(config, "exa_api_keys", []),
+                    keenable_keys=getattr(config, "keenable_api_keys", []),
                     tinyfish_keys=getattr(config, "tinyfish_api_keys", []),
                     serpapi_keys=config.serpapi_keys,
                     minimax_keys=config.minimax_api_keys,
