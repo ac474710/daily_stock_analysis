@@ -2167,3 +2167,25 @@ class LLMChannelConfigTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DlnewChannelConfigTestCase(unittest.TestCase):
+    def test_dlnew_channel_defaults(self) -> None:
+        with patch.dict(os.environ, {"LLM_DLNEW_API_KEY": "dl_sk-test"}, clear=True):
+            channels = Config._parse_llm_channels("primary,dlnew")
+        self.assertEqual(len(channels), 1)
+        ch = channels[0]
+        self.assertEqual(ch["name"], "dlnew")
+        self.assertEqual(ch["protocol"], "openai")
+        self.assertEqual(ch["base_url"], "https://api.dl.new/v1")
+        self.assertEqual(ch["models"], ["openai/deepseek/deepseek-v4.1-flash-1214"])
+        self.assertIn("Mozilla/5.0", ch["extra_headers"]["User-Agent"])
+
+    def test_dlnew_explicit_user_agent_wins(self) -> None:
+        env = {
+            "LLM_DLNEW_API_KEY": "dl_sk-test",
+            "LLM_DLNEW_EXTRA_HEADERS": json.dumps({"User-Agent": "Custom/1.0"}),
+        }
+        with patch.dict(os.environ, env, clear=True):
+            channels = Config._parse_llm_channels("dlnew")
+        self.assertEqual(channels[0]["extra_headers"]["User-Agent"], "Custom/1.0")

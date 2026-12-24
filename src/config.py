@@ -136,6 +136,14 @@ ANSPIRE_LLM_BASE_URL_DEFAULT = "https://open-gateway.anspire.cn/v6"
 ANSPIRE_LLM_MODEL_DEFAULT = "Doubao-Seed-2.0-lite"
 MODELFLARE_LLM_BASE_URL_DEFAULT = "https://modelflare.dev/v1"
 MODELFLARE_LLM_MODEL_DEFAULT = "openai/gpt-6.1-sol"
+# dl.new (OpenAI-compatible relay). Its edge rejects non-browser user agents
+# with an empty 403, so the dlnew channel carries a browser UA by default.
+DLNEW_LLM_BASE_URL_DEFAULT = "https://api.dl.new/v1"
+DLNEW_LLM_MODEL_DEFAULT = "deepseek/deepseek-v4.1-flash-1214"
+DLNEW_BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 
 def _safe_urlparse(value: Optional[str]):
@@ -520,6 +528,8 @@ def resolve_llm_channel_base_url(channel_name: str, base_url: Optional[str]) -> 
     lower_name = channel_name.strip().lower()
     if lower_name == "modelflare":
         return MODELFLARE_LLM_BASE_URL_DEFAULT
+    if lower_name == "dlnew":
+        return DLNEW_LLM_BASE_URL_DEFAULT
     if lower_name == "anspire":
         return (os.getenv("ANSPIRE_LLM_BASE_URL") or ANSPIRE_LLM_BASE_URL_DEFAULT).strip()
     return ""
@@ -2952,6 +2962,11 @@ class Config:
             protocol_raw = os.getenv(f'LLM_{ch_upper}_PROTOCOL', '').strip()
             if ch_lower == "anspire" and not protocol_raw:
                 protocol_raw = "openai"
+            if ch_lower == "dlnew" and not protocol_raw:
+                # Model IDs look like deepseek/...; without an explicit
+                # protocol they would route to the native DeepSeek handler
+                # instead of dl.new's OpenAI-compatible endpoint.
+                protocol_raw = "openai"
             api_surface_raw = os.getenv(f'LLM_{ch_upper}_API_SURFACE', '').strip()
             enabled_raw = os.getenv(f'LLM_{ch_upper}_ENABLED')
             if ch_lower == "anspire" and (enabled_raw is None or not enabled_raw.strip()):
@@ -2978,6 +2993,8 @@ class Config:
                 primary_model=os.getenv('LITELLM_MODEL', ''),
                 fallback_models=os.getenv('LITELLM_FALLBACK_MODELS', ''),
             )
+            if not raw_models and ch_lower == "dlnew":
+                raw_models = [DLNEW_LLM_MODEL_DEFAULT]
             if not raw_models and ch_lower == "anspire":
                 anspire_model = (
                     os.getenv('ANSPIRE_LLM_MODEL') or ANSPIRE_LLM_MODEL_DEFAULT
@@ -3093,6 +3110,12 @@ class Config:
                     extra_headers = json.loads(extra_headers_raw)
                 except json.JSONDecodeError:
                     _logger.warning(f"LLM_{ch_upper}_EXTRA_HEADERS: invalid JSON, ignored")
+
+            if ch_lower == "dlnew":
+                headers = dict(extra_headers or {})
+                if not any(k.lower() == "user-agent" for k in headers):
+                    headers["User-Agent"] = DLNEW_BROWSER_USER_AGENT
+                extra_headers = headers
 
             if protocol_raw and canonicalize_llm_channel_protocol(protocol_raw) not in SUPPORTED_LLM_CHANNEL_PROTOCOLS:
                 _logger.warning(
