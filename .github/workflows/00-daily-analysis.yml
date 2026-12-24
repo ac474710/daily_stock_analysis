@@ -328,6 +328,12 @@ jobs:
           LLM_CUSTOM_MODELS: ${{ vars.LLM_CUSTOM_MODELS || secrets.LLM_CUSTOM_MODELS }}
           LLM_CUSTOM_ENABLED: ${{ vars.LLM_CUSTOM_ENABLED || secrets.LLM_CUSTOM_ENABLED }}
           LLM_CUSTOM_EXTRA_HEADERS: ${{ vars.LLM_CUSTOM_EXTRA_HEADERS || secrets.LLM_CUSTOM_EXTRA_HEADERS }}
+          # dl.new 免费渠道（链尾备用）
+          LLM_DLNEW_PROTOCOL: ${{ vars.LLM_DLNEW_PROTOCOL || secrets.LLM_DLNEW_PROTOCOL }}
+          LLM_DLNEW_BASE_URL: ${{ vars.LLM_DLNEW_BASE_URL || secrets.LLM_DLNEW_BASE_URL }}
+          LLM_DLNEW_API_KEY: ${{ secrets.DLNEW_API_KEY }}
+          LLM_DLNEW_MODELS: ${{ vars.LLM_DLNEW_MODELS || secrets.LLM_DLNEW_MODELS }}
+          LLM_DLNEW_EXTRA_HEADERS: ${{ vars.LLM_DLNEW_EXTRA_HEADERS || secrets.LLM_DLNEW_EXTRA_HEADERS }}
 
           # ==========================================
           # 数据源
