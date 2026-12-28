@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -452,13 +453,32 @@ class AkshareFundamentalAdapter:
             started = time.time()
             try:
                 if candidate_timeout_seconds and candidate_timeout_seconds > 0:
-                    executor = ThreadPoolExecutor(max_workers=1)
-                    try:
-                        df = executor.submit(fn, **kwargs).result(
-                            timeout=candidate_timeout_seconds
-                        )
-                    finally:
-                        executor.shutdown(wait=False)
+                    # Daemon thread, not ThreadPoolExecutor: pool threads are
+                    # non-daemon and concurrent.futures joins them in an
+                    # atexit hook, so a hung upstream call abandoned here
+                    # (2026-12-28: Sina endpoints) kept the whole process
+                    # alive after main() finished until the CI job timed
+                    # out. A daemon worker is dropped at process exit.
+                    result_holder: Dict[str, Any] = {}
+
+                    def _run_candidate() -> None:
+                        try:
+                            result_holder["df"] = fn(**kwargs)
+                        except BaseException as exc:  # noqa: BLE001
+                            result_holder["error"] = exc
+
+                    worker = threading.Thread(
+                        target=_run_candidate,
+                        name=f"fundamental-fetch:{func_name}",
+                        daemon=True,
+                    )
+                    worker.start()
+                    worker.join(timeout=candidate_timeout_seconds)
+                    if worker.is_alive():
+                        raise FuturesTimeoutError()
+                    if "error" in result_holder:
+                        raise result_holder["error"]
+                    df = result_holder.get("df")
                 else:
                     df = fn(**kwargs)
                 elapsed_ms = int((time.time() - started) * 1000)

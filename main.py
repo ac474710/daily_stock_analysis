@@ -83,6 +83,7 @@ if _packaged_import_probe:
 import argparse
 import logging
 import sys
+import threading
 import time
 import uuid
 from datetime import date, datetime, timezone, timedelta
@@ -2338,6 +2339,42 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
 
+def _exit_after_main(exit_code: int) -> None:
+    """Exit, forcefully if abandoned worker threads would hang shutdown.
+
+    Some upstream calls are abandoned after a hard timeout (the caller
+    stops waiting, but the worker thread keeps running). If such a thread
+    is non-daemon, interpreter shutdown joins it and the process hangs
+    long after analysis, report saving and notification have finished
+    (2026-12-28 CI run: done at 18:54, cancelled by the 60-minute job
+    timeout at 19:27). In GitHub Actions the run is one-shot (no API
+    server), so once main() returns nothing legitimate is left to wait
+    for: log the lingering threads and hard-exit with main()'s code.
+    Locally, keep the normal graceful exit.
+    """
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        lingering = [
+            thread
+            for thread in threading.enumerate()
+            if thread is not threading.main_thread()
+            and thread.is_alive()
+            and not thread.daemon
+        ]
+        if lingering:
+            logger.warning(
+                "Force-exiting with code %s; %d non-daemon thread(s) still "
+                "alive after main() returned: %s",
+                exit_code,
+                len(lingering),
+                ", ".join(thread.name for thread in lingering),
+            )
+            logging.shutdown()
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(exit_code)
+    sys.exit(exit_code)
+
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    sys.exit(main())
+    _exit_after_main(main())
