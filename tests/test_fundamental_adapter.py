@@ -343,6 +343,47 @@ class TestFundamentalAdapter(unittest.TestCase):
             calls, ["stock_history_dividend_detail", "stock_dividend_cninfo"]
         )
 
+    def test_build_dividend_payload_cninfo_paixi_bili_column(self) -> None:
+        """cninfo backup: 派息比例 is per-10-shares; 实施方案公告日期 must
+        not shadow 实施方案分红说明 (2026-12-28, 000568 blank dividend)."""
+        now = datetime.now()
+        recent = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+        df = pd.DataFrame(
+            {
+                "实施方案公告日期": [recent],
+                "分红类型": ["年度分红"],
+                "派息比例": [44.171215],
+                "股权登记日": [recent],
+                "除权日": [recent],
+                "派息日": [recent],
+                "实施方案分红说明": ["10派44.171215元(含税)"],
+                "报告时间": ["2025年年报"],
+            }
+        )
+        payload = _build_dividend_payload(df, stock_code="000568")
+        self.assertAlmostEqual(
+            payload.get("ttm_cash_dividend_per_share"), 4.4171215, places=5
+        )
+
+    def test_build_dividend_payload_fhps_cash_dividend_ratio_column(self) -> None:
+        """Eastmoney fhps backup: 现金分红-现金分红比例 is per-10-shares."""
+        now = datetime.now()
+        recent = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+        df = pd.DataFrame(
+            {
+                "报告期": [recent],
+                "现金分红-现金分红比例": [13.58],
+                "现金分红-股息率": [1.5],
+                "股权登记日": [recent],
+                "除权除息日": [recent],
+                "方案进度": ["实施分配"],
+            }
+        )
+        payload = _build_dividend_payload(df, stock_code="000568")
+        self.assertAlmostEqual(
+            payload.get("ttm_cash_dividend_per_share"), 1.358, places=5
+        )
+
     def test_candidate_timeout_falls_through_to_next_source(self) -> None:
         """A hung first candidate must not starve later candidates.
 

@@ -4777,10 +4777,27 @@ class DataFetcherManager:
                     bundle_payload["errors"].extend(_payload.get("errors", []))
                 elif _err:
                     bundle_errors.append(f"fundamental_bundle_{_label}: {_err}")
+            # fin/div_err_msg are only set when the whole section call
+            # failed; a partial payload with inner candidate timeouts
+            # (2026-12-28: Sina 利润表 + dividend detail timed out,
+            # 研发/股息 missing) logged err=None and masked the gap.
+            _fin_inner = (
+                fin_payload.get("errors") if isinstance(fin_payload, dict) else None
+            )
+            _div_inner = (
+                div_payload.get("errors") if isinstance(div_payload, dict) else None
+            )
+            _div_missing = not (
+                isinstance(div_payload, dict)
+                and (div_payload.get("earnings") or {}).get("dividend")
+            )
             logger.info(
                 "[fundamental] %s core financial_ms=%s dividend_ms=%s "
-                "financial_err=%s dividend_err=%s",
+                "financial_err=%s dividend_err=%s "
+                "financial_inner_errors=%s dividend_inner_errors=%s "
+                "dividend_missing=%s",
                 stock_code, fin_ms, div_ms, fin_err_msg, div_err_msg,
+                _fin_inner, _div_inner, _div_missing,
             )
 
             optional_timeout = max(0.0, min(5.0, fetch_timeout, remaining_seconds * 0.4))

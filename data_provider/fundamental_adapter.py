@@ -135,7 +135,21 @@ def _parse_dividend_plan_to_per_share(plan_text: str) -> Optional[float]:
 
 def _extract_cash_dividend_per_share(row: pd.Series) -> Optional[float]:
     """Extract pre-tax cash dividend per share from a row."""
-    plan_text = _safe_str(_pick_by_keywords(row, _DIVIDEND_KEYWORD_MAP["plan_text"]))
+    # Plan-text columns only: a bare "方案" keyword also matches
+    # 实施方案公告日期 (cninfo) and 方案进度 (fhps), and _pick_by_keywords
+    # returns the first match, so the date/progress string shadowed the
+    # real 实施方案分红说明 and both backup sources parsed to nothing
+    # (2026-12-28, 000568: cninfo+fhps fetched ok, dividend still blank).
+    plan_text = ""
+    for col in row.index:
+        col_s = str(col)
+        if any(k in col_s for k in _DIVIDEND_KEYWORD_MAP["plan_text"]) and not any(
+            k in col_s for k in ("日期", "进度")
+        ):
+            val = row.get(col)
+            if val is not None and str(val).strip() not in ("", "-", "nan", "None"):
+                plan_text = _safe_str(val)
+                break
     # Keep pre-tax semantics; skip explicit after-tax plans unless pre-tax marker exists.
     if "税后" in plan_text and "税前" not in plan_text and "含税" not in plan_text:
         return None
@@ -152,6 +166,15 @@ def _extract_cash_dividend_per_share(row: pd.Series) -> Optional[float]:
         # dividend payload empty for every source (2026-12-17, 000568).
         if "派息" in col_s and (
             "10股" in col_s or col_s in ("派息", "派息(税前)(元)")
+        ) or col_s in (
+            # Backup sources, also per-10-shares pre-tax amounts:
+            # cninfo 派息比例, Eastmoney fhps 现金分红-现金分红比例.
+            # Neither matched any keyword before, so when the Sina
+            # primary timed out the fallbacks could never fill the
+            # dividend cell (2026-12-28, 000568).
+            "派息比例",
+            "现金分红-现金分红比例",
+            "现金分红比例",
         ):
             per_ten = _safe_float(row.get(col))
             if per_ten is not None and per_ten > 0:
@@ -598,13 +621,36 @@ class AkshareFundamentalAdapter:
                         # only exists in >=1.20.52 and raised TypeError
                         # (2026-12-18 run 50275996455).
                         def _report(indicator):
-                            return self._call_df_candidates(
+                            df, src, errs = self._call_df_candidates(
                                 [(
                                     "stock_financial_report_sina",
                                     {"stock": shareholder_symbol, "symbol": indicator},
                                 )],
                                 candidate_timeout_seconds=4.0,
                             )
+                            if df is None and any(
+                                e.endswith(":Timeout") for e in errs
+                            ):
+                                # Sina stalls intermittently from overseas
+                                # runners (2026-12-28: 利润表 timed out at
+                                # 4s while 资产负债表 returned in 2.1s, so
+                                # 研发费用 went missing). One retry on a
+                                # fresh connection with a wider budget;
+                                # the worker is a daemon thread, so an
+                                # abandoned retry cannot hang exit.
+                                logger.info(
+                                    "[fundamental-fetch] stock_financial_report_sina %s retry after timeout",
+                                    indicator,
+                                )
+                                df, src, retry_errs = self._call_df_candidates(
+                                    [(
+                                        "stock_financial_report_sina",
+                                        {"stock": shareholder_symbol, "symbol": indicator},
+                                    )],
+                                    candidate_timeout_seconds=8.0,
+                                )
+                                errs = errs + retry_errs
+                            return df, src, errs
 
                         with ThreadPoolExecutor(max_workers=2) as _pool:
                             _bs_future = _pool.submit(_report, "资产负债表")
@@ -709,6 +755,10 @@ class AkshareFundamentalAdapter:
                 if dividend_df is None:
                     continue
                 dividend_payload = _build_dividend_payload(dividend_df, stock_code, max_events=5)
+                if dividend_df is not None and not dividend_payload:
+                    result["errors"].append(
+                        f"{dividend_source}:NoUsableDividendPayload"
+                    )
                 if dividend_payload:
                     result["earnings"]["dividend"] = dividend_payload
                     result["source_chain"].append(f"dividend:{dividend_source}")
