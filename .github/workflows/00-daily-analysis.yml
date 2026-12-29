@@ -334,6 +334,12 @@ jobs:
           LLM_DLNEW_API_KEY: ${{ secrets.DLNEW_API_KEY }}
           LLM_DLNEW_MODELS: ${{ vars.LLM_DLNEW_MODELS || secrets.LLM_DLNEW_MODELS }}
           LLM_DLNEW_EXTRA_HEADERS: ${{ vars.LLM_DLNEW_EXTRA_HEADERS || secrets.LLM_DLNEW_EXTRA_HEADERS }}
+          # AMD Token Factory 免费渠道（链尾备用，Beta、4 次/分钟）
+          LLM_AMD_PROTOCOL: ${{ vars.LLM_AMD_PROTOCOL || secrets.LLM_AMD_PROTOCOL }}
+          LLM_AMD_BASE_URL: ${{ vars.LLM_AMD_BASE_URL || secrets.LLM_AMD_BASE_URL }}
+          LLM_AMD_API_KEY: ${{ secrets.AMD_API_KEY }}
+          LLM_AMD_MODELS: ${{ vars.LLM_AMD_MODELS || secrets.LLM_AMD_MODELS }}
+          LLM_AMD_EXTRA_HEADERS: ${{ vars.LLM_AMD_EXTRA_HEADERS || secrets.LLM_AMD_EXTRA_HEADERS }}
 
           # ==========================================
           # 数据源
