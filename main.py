@@ -1067,6 +1067,22 @@ def run_full_analysis(
                     "Use --force-run to force execution."
                 )
             return True
+        # Fork-local: skip delayed GitHub schedule runs that duplicate the
+        # 18:30 dispatch fallback (all expected stocks already analyzed
+        # within 18h). Dispatch/manual runs are never gated; fail-open.
+        if (
+            filtered_codes
+            and not getattr(args, 'force_run', False)
+            and not getattr(args, 'dry_run', False)
+        ):
+            from src.core.delayed_schedule_dedup import (
+                should_skip_delayed_schedule_run,
+            )
+            if should_skip_delayed_schedule_run(
+                getattr(config, 'database_path', './data/stock_analysis.db'),
+                filtered_codes,
+            ):
+                return True
         if set(filtered_codes) != set(effective_codes):
             skipped = set(effective_codes) - set(filtered_codes)
             logger.info("Skipped closed-market stocks today: %s", skipped)
