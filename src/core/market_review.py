@@ -20,7 +20,7 @@ import uuid
 
 from src.config import get_config
 from src.notification import NotificationService
-from src.market_analyzer import MarketAnalyzer
+from src.market_analyzer import MarketAnalyzer, strip_market_review_appendix_residue
 from src.report_language import normalize_report_language
 from src.search_service import SearchService
 from src.analyzer import AnalysisResult, GeminiAnalyzer
@@ -307,6 +307,9 @@ def run_market_review(
             }
         
         if review_report:
+            # 推送/存档前无条件剥离结构化附录残留（标题行 + JSON 段）：
+            # 附录只供系统解析，解析失败也不能原样发给用户。
+            review_report = strip_market_review_appendix_residue(review_report)
             market_review_payload = _build_combined_market_review_payload(
                 review_report=review_report,
                 payloads=market_review_payloads,
@@ -322,6 +325,9 @@ def run_market_review(
                 market_review_payload,
                 review_report=review_report,
             )
+            # payload sections 渲染出的正文同样过一遍附录剥离，防残留漏出。
+            markdown_report = strip_market_review_appendix_residue(markdown_report)
+            merge_markdown_report = strip_market_review_appendix_residue(merge_markdown_report)
             if save_report_file:
                 # 保存报告到文件
                 date_str = datetime.now().strftime('%Y%m%d')
@@ -368,9 +374,11 @@ def run_market_review(
                 )
             elif send_notification and notifier.is_available():
                 # 添加标题
-                report_content = _render_market_review_payload_markdown(
-                    market_review_payload,
-                    wrapper_title=review_text["push_title"],
+                report_content = strip_market_review_appendix_residue(
+                    _render_market_review_payload_markdown(
+                        market_review_payload,
+                        wrapper_title=review_text["push_title"],
+                    )
                 )
 
                 send_kwargs: Dict[str, Any] = {

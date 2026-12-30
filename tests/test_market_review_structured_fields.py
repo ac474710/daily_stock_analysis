@@ -961,3 +961,79 @@ class TestPromptAppendix:
         # OR-COR-91e5bc73：附录模板不得再要求无行情支撑的 ma_status
         assert "ma_status" not in prompt, "appendix template still requests unsupported ma_status"
         assert "moving-average" not in prompt.lower(), "appendix template still mentions moving-average status"
+
+
+class TestAppendixNeverLeaksToPush:
+    """2026-12-30 回归：附录标题行 + JSON 被原样推送到 Telegram。
+
+    无论附录正常、格式偏差还是解析失败，推送/存档正文都不得含附录段；
+    解析存库逻辑不变（能解析的仍返回数据）。
+    """
+
+    BODY = "## A股大盘复盘\n\n### 一、盘面总览\n市场震荡分化。\n\n*建议仅供参考，不构成投资建议。*\n"
+    MARKER = "【结构化数据附录（系统解析用，必须输出在报告最后）】"
+
+    def _assert_no_appendix(self, cleaned):
+        assert "结构化数据附录" not in cleaned
+        assert "```json" not in cleaned
+        assert '"summary"' not in cleaned
+        assert "市场震荡分化" in cleaned
+
+    def test_normal_appendix_with_marker_line_stripped_and_parsed(self):
+        ma = _make_analyzer()
+        report = self.BODY + f"\n{self.MARKER}\n\n```json\n" + json.dumps(FULL_APPENDIX, ensure_ascii=False) + "\n```\n"
+
+        cleaned, data = ma._extract_structured_market_review_appendix(report)
+
+        self._assert_no_appendix(cleaned)
+        assert data == FULL_APPENDIX
+
+    def test_malformed_appendix_json_still_stripped(self):
+        ma = _make_analyzer()
+        report = self.BODY + f"\n{self.MARKER}\n\n```json\n{{\"summary\": {{\"temperature\": 45,}},}}\n```\n"
+
+        cleaned, data = ma._extract_structured_market_review_appendix(report)
+
+        self._assert_no_appendix(cleaned)
+        assert data is None
+
+    def test_truncated_unclosed_appendix_stripped(self):
+        ma = _make_analyzer()
+        report = self.BODY + f"\n{self.MARKER}\n\n```json\n{{\"summary\": {{\"temperature\": 45, \"market_status\": \"指数强但个股弱\""
+
+        cleaned, data = ma._extract_structured_market_review_appendix(report)
+
+        self._assert_no_appendix(cleaned)
+        assert data is None
+
+    def test_appendix_format_deviations_stripped(self):
+        ma = _make_analyzer()
+        variants = [
+            # 无标题、fence 语言标记大写且带空格
+            self.BODY + "\n``` JSON \n" + json.dumps(FULL_APPENDIX, ensure_ascii=False) + "\n```\n",
+            # 标题行后裸 JSON（无 fence）
+            self.BODY + f"\n{self.MARKER}\n" + json.dumps(FULL_APPENDIX, ensure_ascii=False) + "\n",
+            # 无标题无 fence 的裸 JSON
+            self.BODY + "\n" + json.dumps(FULL_APPENDIX, ensure_ascii=False) + "\n",
+            # 英文标题行
+            self.BODY + "\n[Structured Data Appendix (machine-readable, must be the last element of the report)]\n\n```json\n"
+            + json.dumps(FULL_APPENDIX, ensure_ascii=False) + "\n```\n",
+        ]
+        for report in variants:
+            cleaned, _ = ma._extract_structured_market_review_appendix(report)
+            self._assert_no_appendix(cleaned)
+            assert "Structured Data Appendix" not in cleaned
+
+    def test_push_layer_strip_is_idempotent_and_keeps_tail(self):
+        report = self.BODY + f"\n{self.MARKER}\n\n```json\n{{\"summary\": {{}}}}\n```\n\n### 板块兜底表\n| 半导体 |\n"
+
+        cleaned = MarketAnalyzer.strip_market_review_appendix_residue(report)
+
+        self._assert_no_appendix(cleaned)
+        assert "板块兜底表" in cleaned
+        assert MarketAnalyzer.strip_market_review_appendix_residue(cleaned) == cleaned
+
+    def test_plain_code_block_without_appendix_features_kept(self):
+        report = "正文\n\n```json\n{\"unrelated\": true}\n```"
+
+        assert MarketAnalyzer.strip_market_review_appendix_residue(report) == report

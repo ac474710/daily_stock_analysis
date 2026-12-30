@@ -80,6 +80,88 @@ _MARKET_REVIEW_FENCE_PATTERN = re.compile(
     flags=re.DOTALL | re.IGNORECASE,
 )
 
+# 模型偶尔把 prompt 里的附录标题行原样抄进报告。无论附录 JSON 能否解析，
+# 标题行及其后的附录段都不得进入推送/存档正文（2026-12-30 附录原样推到
+# Telegram：解析失败时旧逻辑 fail-open 返回原文，标题行在解析成功时也会残留）。
+_MARKET_REVIEW_APPENDIX_MARKER_PATTERN = re.compile(
+    r"(?:【\s*结构化数据附录|\[\s*Structured Data Appendix)",
+    flags=re.IGNORECASE,
+)
+
+# 附录正文的文本特征：任一已知字段以 JSON 键形式出现。解析失败（截断、
+# 尾逗号、未闭合 fence 等）时凭此识别并剥离，避免误吞正文普通代码块。
+_MARKET_REVIEW_APPENDIX_KEY_PATTERN = re.compile(
+    r'"(?:summary|indices|breadth|style_rotation|catalysts|next_day_plan|cross_market_note)"\s*:'
+)
+
+
+def strip_market_review_appendix_residue(text: str) -> str:
+    """无条件剥离报告中的结构化附录残留（标题行 + JSON 段）。
+
+    覆盖：附录标题行后跟 fenced JSON（闭合或截断未闭合）、标题行后跟
+    裸 JSON、无标题但含已知结构化字段的 fenced JSON（闭合或未闭合）、
+    无标题无 fence 的裸附录 JSON。fence 之后注入的兜底板块等正文保留；
+    无附录特征的文本原样返回。剥离本身失败时宁可截断到附录起点，
+    也不把附录 JSON 放行。
+    """
+    if not text:
+        return text
+    try:
+        return _strip_market_review_appendix_residue_impl(text)
+    except Exception:
+        marker = _MARKET_REVIEW_APPENDIX_MARKER_PATTERN.search(text)
+        if marker:
+            return text[: marker.start()].rstrip()
+        return text
+
+def _strip_market_review_appendix_residue_impl(text: str) -> str:
+    cleaned = text
+    # 1) 附录标题行：标题行及其后的附录段（fence 或裸 JSON）整体剥离，
+    #    fence 闭合之后的正文（注入兜底板块等）保留。
+    while True:
+        marker = _MARKET_REVIEW_APPENDIX_MARKER_PATTERN.search(cleaned)
+        if not marker:
+            break
+        head = cleaned[: marker.start()].rstrip()
+        head = re.sub(r"\n\s*-{3,}\s*$", "", head).rstrip()
+        rest = cleaned[marker.start():]
+        fence = _MARKET_REVIEW_FENCE_PATTERN.search(rest)
+        if fence:
+            tail = rest[fence.end():].strip()
+        else:
+            # 无闭合 fence：附录按约定在报告最后，标题行起全部剥离。
+            tail = ""
+        cleaned = f"{head}\n\n{tail}" if tail else head
+    # 2) 无标题的附录 fence：含已知结构化字段的 fenced 段剥离，
+    #    闭合 fence 之后的正文保留；未闭合（截断）则剥到结尾。
+    while True:
+        stripped = False
+        for match in reversed(list(_MARKET_REVIEW_FENCE_PATTERN.finditer(cleaned))):
+            if _MARKET_REVIEW_APPENDIX_KEY_PATTERN.search(match.group("body")):
+                head = cleaned[: match.start()].rstrip()
+                head = re.sub(r"\n\s*-{3,}\s*$", "", head).rstrip()
+                tail = cleaned[match.end():].strip()
+                cleaned = f"{head}\n\n{tail}" if tail else head
+                stripped = True
+                break
+        if stripped:
+            continue
+        unclosed = re.search(r"```[ \t]*(?:json)?[ \t]*\r?\n(?P<body>.*)\Z", cleaned, flags=re.DOTALL | re.IGNORECASE)
+        if unclosed and _MARKET_REVIEW_APPENDIX_KEY_PATTERN.search(unclosed.group("body")):
+            head = cleaned[: unclosed.start()].rstrip()
+            cleaned = re.sub(r"\n\s*-{3,}\s*$", "", head).rstrip()
+            continue
+        break
+    # 3) 无标题无 fence 的裸附录 JSON：以已知字段开头的尾部 JSON 对象剥离。
+    bare = re.search(
+        r"\n[ \t]*\{\s*\"(?:summary|indices|breadth|style_rotation|catalysts|next_day_plan|cross_market_note)\"\s*:",
+        cleaned,
+    )
+    if bare and "```" not in cleaned[bare.start():]:
+        head = cleaned[: bare.start()].rstrip()
+        cleaned = re.sub(r"\n\s*-{3,}\s*$", "", head).rstrip()
+    return cleaned
+
 # OR-COR-50abc372：JSON 解码会保留未配对的 UTF-16 代理码点（\ud800–\udfff）。它们无法编码为
 # UTF-8，一旦进入 payload，历史快照写 SQLite 会抛 UnicodeEncodeError 并丢掉整条复盘记录。
 _MARKET_REVIEW_LONE_SURROGATE_PATTERN = re.compile(r"[\ud800-\udfff]")
@@ -1314,30 +1396,38 @@ Focus on index trend, liquidity, and sector rotation to shape the next-session t
     ) -> Tuple[str, Optional[Dict[str, Any]]]:
         """Split the machine-readable fenced-JSON appendix from the review markdown.
 
-        Fail-open: the original text and ``None`` are returned whenever no valid
-        appendix exists, so old-style reports stay byte-identical.
+        解析成功时返回 (剥离附录的正文, 附录数据)。解析失败或无有效附录时
+        返回 (正文, None)，但只要文本带有附录特征（附录标题行、或含已知
+        结构化字段的 fenced/裸 JSON 段），该段一律剥离，绝不原样进入
+        推送/存档正文；无附录特征的普通代码块保持原样。
         """
-        if not text or "```" not in text:
+        if not text:
             return text, None
-        try:
-            matches = list(_MARKET_REVIEW_FENCE_PATTERN.finditer(text))
-        except Exception:
-            return text, None
-        for match in reversed(matches):
-            data = cls._parse_market_review_json_candidate(match.group("body"))
-            if data is None:
-                continue
-            if not (_MARKET_REVIEW_STRUCTURED_KEYS & set(data.keys())):
-                continue
-            head = text[: match.start()].rstrip()
-            # 剥离紧邻附录、因附录而遗留的分隔线（如 “---”），保持正文自然收尾。
-            head = re.sub(r"\n\s*-{3,}\s*$", "", head).rstrip()
-            # Issue #1584: 仅移除附录 fence 本身，保留其后文本（如数据注入追加的
-            # 兜底板块/概念表），避免剥离附录时把 fence 之后的内容一并截断。
-            tail = text[match.end():].strip()
-            cleaned = f"{head}\n\n{tail}" if tail else head
-            return cleaned, data
-        return text, None
+        if "```" in text:
+            try:
+                matches = list(_MARKET_REVIEW_FENCE_PATTERN.finditer(text))
+            except Exception:
+                matches = []
+            for match in reversed(matches):
+                data = cls._parse_market_review_json_candidate(match.group("body"))
+                if data is None:
+                    continue
+                if not (_MARKET_REVIEW_STRUCTURED_KEYS & set(data.keys())):
+                    continue
+                head = text[: match.start()].rstrip()
+                # 剥离紧邻附录、因附录而遗留的分隔线（如 “---”），保持正文自然收尾。
+                head = re.sub(r"\n\s*-{3,}\s*$", "", head).rstrip()
+                # Issue #1584: 仅移除附录 fence 本身，保留其后文本（如数据注入追加的
+                # 兜底板块/概念表），避免剥离附录时把 fence 之后的内容一并截断。
+                tail = text[match.end():].strip()
+                cleaned = f"{head}\n\n{tail}" if tail else head
+                # 模型抄入的附录标题行在 fence 之前，解析成功时也要一并剥掉。
+                return cls.strip_market_review_appendix_residue(cleaned), data
+        return cls.strip_market_review_appendix_residue(text), None
+
+    @staticmethod
+    def strip_market_review_appendix_residue(text: str) -> str:
+        return strip_market_review_appendix_residue(text)
 
     @staticmethod
     def _parse_market_review_json_candidate(raw: Any) -> Optional[Dict[str, Any]]:
