@@ -340,6 +340,11 @@ jobs:
           LLM_AMD_API_KEY: ${{ secrets.AMD_API_KEY }}
           LLM_AMD_MODELS: ${{ vars.LLM_AMD_MODELS || secrets.LLM_AMD_MODELS }}
           LLM_AMD_EXTRA_HEADERS: ${{ vars.LLM_AMD_EXTRA_HEADERS || secrets.LLM_AMD_EXTRA_HEADERS }}
+          LLM_MEGASEEK_PROTOCOL: ${{ vars.LLM_MEGASEEK_PROTOCOL || secrets.LLM_MEGASEEK_PROTOCOL }}
+          LLM_MEGASEEK_BASE_URL: ${{ vars.LLM_MEGASEEK_BASE_URL || secrets.LLM_MEGASEEK_BASE_URL }}
+          LLM_MEGASEEK_API_KEY: ${{ secrets.MEGASEEK_API_KEY }}
+          LLM_MEGASEEK_MODELS: ${{ vars.LLM_MEGASEEK_MODELS || secrets.LLM_MEGASEEK_MODELS }}
+          LLM_MEGASEEK_EXTRA_HEADERS: ${{ vars.LLM_MEGASEEK_EXTRA_HEADERS || secrets.LLM_MEGASEEK_EXTRA_HEADERS }}
 
           # ==========================================
           # 数据源
